@@ -1,0 +1,359 @@
+from __future__ import annotations
+
+import json
+from datetime import date, timedelta
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Self
+
+import pandas as pd
+import pytest
+
+from gst_auto.pipeline import filing_tracker_and_audit as ft
+
+if TYPE_CHECKING:
+    from tests.sample_clients import Workspace
+
+TODAY = date(2026, 12, 17)
+FY = ft.FINANCIAL_YEAR
+GSTIN = "33AABCT1234D1Z1"  # state 33 -> QRMP "group 1"
+OTHER_STATE_GSTIN = "07AABCT1234D1Z1"
+
+
+class FrozenDate(date):
+    @classmethod
+    def today(cls) -> Self:
+        return cls(TODAY.year, TODAY.month, TODAY.day)
+
+
+@pytest.fixture
+def tracker(workspace: Workspace, monkeypatch: pytest.MonkeyPatch) -> Workspace:
+    workspace.bind(ft)
+    monkeypatch.setattr(ft, "date", FrozenDate)
+    workspace.write_master()
+    return workspace
+
+
+def client(freq: str = "Monthly", gstin: str = GSTIN, code: str = "C999") -> dict[str, str]:
+    return {"client_code": code, "legal_name": "Demo Engineering", "gstin": gstin, "filing_frequency": freq}
+
+
+def read_register(ws: Workspace) -> pd.DataFrame:
+    path = ws.reports / "annual" / FY / f"filing_register_{FY}.csv"
+    return pd.read_csv(path, dtype=str).fillna("")
+
+
+def register_row(df: pd.DataFrame, period: str, return_type: str, gstin: str = GSTIN) -> pd.Series[Any]:
+    rows = df[(df["gstin"] == gstin) & (df["period"] == period) & (df["return_type"] == return_type)]
+    assert len(rows) == 1
+    return rows.iloc[0]
+
+
+def read_notices(ws: Workspace) -> pd.DataFrame:
+    return pd.read_csv(ws.reports / "annual" / FY / f"gst_notices_register_{FY}.csv", dtype=str).fillna("")
+
+
+def iso(offset_days: int) -> str:
+    return (TODAY + timedelta(days=offset_days)).isoformat()
+
+
+# ---------- pure helpers ----------
+
+@pytest.mark.parametrize(
+    "period, rtype, freq, gstin, expected",
+    [
+        ("11-2026", "GSTR1", "Monthly", GSTIN, date(2026, 12, 11)),
+        ("11-2026", "GSTR3B", "Monthly", GSTIN, date(2026, 12, 20)),
+        ("12-2026", "GSTR1", "Monthly", GSTIN, date(2027, 1, 11)),
+        ("12-2026", "GSTR3B", "Monthly", GSTIN, date(2027, 1, 20)),
+        ("09-2026", "GSTR1", "QRMP", GSTIN, date(2026, 10, 13)),
+        ("10-2026", "GSTR1", "QRMP", GSTIN, date(2026, 11, 11)),
+        ("09-2026", "GSTR3B", " qrmp ", GSTIN, date(2026, 10, 22)),
+        ("09-2026", "GSTR3B", "QRMP", OTHER_STATE_GSTIN, date(2026, 10, 24)),
+        ("09-2026", "GSTR3B", "Monthly", OTHER_STATE_GSTIN, date(2026, 10, 20)),
+        ("03-2027", "GSTR3B", "QRMP", GSTIN, date(2027, 4, 22)),
+    ],
+)
+def test_statutory_due_date(period: str, rtype: str, freq: str, gstin: str, expected: date) -> None:
+    assert ft.get_statutory_due_date(period, rtype, freq, gstin) == expected
+
+
+@pytest.mark.parametrize("month, year, expected", [(1, 2026, (2, 2026)), (12, 2026, (1, 2027))])
+def test_next_month_year(month: int, year: int, expected: tuple[int, int]) -> None:
+    assert ft.next_month_year(month, year) == expected
+
+
+DUE = date(2026, 12, 20)
+
+
+def test_late_fee_zero_when_filed_on_time_or_not_yet_due() -> None:
+    assert ft.calculate_late_fee_and_interest(DUE, "2026-12-20", False, 1000, TODAY) == (0, 0.0, 0.0)
+    assert ft.calculate_late_fee_and_interest(DUE, "", False, 1000, DUE) == (0, 0.0, 0.0)
+
+
+def test_late_fee_and_18_percent_interest_for_filed_return() -> None:
+    days, fee, interest = ft.calculate_late_fee_and_interest(DUE, "2026-12-23", False, 10000, TODAY)
+    assert (days, fee) == (3, 150.0)
+    assert interest == round(10000 * 0.18 * 3 / 365, 2) == 14.79
+
+
+def test_unfiled_return_accrues_until_reference_date() -> None:
+    days, fee, interest = ft.calculate_late_fee_and_interest(DUE, "", True, 0, date(2026, 12, 25))
+    assert (days, fee, interest) == (5, 100.0, 0.0)
+
+
+@pytest.mark.parametrize("is_nil, delay, expected_fee", [(True, 40, 500.0), (False, 150, 5000.0), (True, 10, 200.0)])
+def test_late_fee_caps(is_nil: bool, delay: int, expected_fee: float) -> None:
+    filed = (DUE + timedelta(days=delay)).isoformat()
+    assert ft.calculate_late_fee_and_interest(DUE, filed, is_nil, 0, TODAY)[1] == expected_fee
+
+
+def test_negative_cash_has_no_interest_and_bad_date_is_ignored() -> None:
+    assert ft.calculate_late_fee_and_interest(DUE, "2026-12-30", False, -500, TODAY)[2] == 0.0
+    assert ft.calculate_late_fee_and_interest(DUE, "30/12/2026", False, 500, TODAY) == (0, 0.0, 0.0)
+
+
+def test_notice_default_sla_days() -> None:
+    assert ft.NOTICE_DEFAULT_SLA_DAYS["ASMT-10"] == 30
+    assert ft.NOTICE_DEFAULT_SLA_DAYS["DRC-01A"] == 15
+    assert ft.NOTICE_DEFAULT_SLA_DAYS["REG-17"] == 7
+
+
+# ---------- filing register ----------
+
+def test_sync_filing_register_creates_row_per_client_period_and_return(tracker: Workspace) -> None:
+    df = ft.sync_filing_register([client(), client("QRMP", OTHER_STATE_GSTIN, "C998")], ["10-2026", "12-2026"])
+
+    path = tracker.reports / "annual" / FY / f"filing_register_{FY}.csv"
+    assert path.exists()
+    assert len(df) == 7  # monthly: 2x2, QRMP: GSTR1 only in 10-2026, both in 12-2026
+    saved = read_register(tracker)
+    assert list(saved.columns) == list(df.columns)
+    assert saved[saved["gstin"] == OTHER_STATE_GSTIN]["return_type"].tolist() == ["GSTR1", "GSTR1", "GSTR3B"]
+    assert (tracker.clients / f"C999_{GSTIN}" / FY / "10-2026" / "08_Filed_Acknowledgments").is_dir()
+
+
+def test_sync_filing_register_statuses_and_late_fees(tracker: Workspace) -> None:
+    ft.sync_filing_register([client()], ["11-2026", "12-2026"])
+    reg = read_register(tracker)
+
+    overdue = register_row(reg, "11-2026", "GSTR1")
+    assert overdue["due_date"] == "2026-12-11"
+    assert overdue["filing_status"] == "OVERDUE"
+    assert (overdue["delay_days"], overdue["late_fee_rs"]) == ("6", "300.00")
+    assert register_row(reg, "11-2026", "GSTR3B")["filing_status"] == "PENDING"  # due 20-Dec, today 17-Dec
+    assert register_row(reg, "12-2026", "GSTR1")["filing_status"] == "PENDING"
+
+
+def test_sync_filing_register_ready_states_and_ack_hash(tracker: Workspace) -> None:
+    period_dir = tracker.period_dir(client(), "12-2026")
+    snap = period_dir / "04_GSTR1_Snapshot"
+    snap.mkdir()
+    (snap / "snapshot_manifest.json").write_text(
+        json.dumps({"snapshots": [{"totals": {"net_igst": 10, "net_cgst": 5, "net_sgst": 5}, "gstr1_json_sha256": "abc123"}]}),
+        encoding="utf-8",
+    )
+    draft = period_dir / "07_GSTR3B_Draft"
+    draft.mkdir()
+    (draft / f"GSTR3B_Draft_{GSTIN}_122026.json").write_text(
+        json.dumps({"client_approval": {"status": "CLIENT_APPROVED"}}), encoding="utf-8"
+    )
+    ack = period_dir / "08_Filed_Acknowledgments"
+    ack.mkdir()
+    (ack / "GSTR-3B_ack.pdf").write_bytes(b"pdf-bytes")
+
+    ft.sync_filing_register([client()], ["12-2026"])
+    reg = read_register(tracker)
+
+    g1, g3b = register_row(reg, "12-2026", "GSTR1"), register_row(reg, "12-2026", "GSTR3B")
+    assert g1["filing_status"] == "READY_SNAPSHOT_FROZEN"
+    assert g1["snapshot_sha256"] == "abc123"
+    assert g3b["filing_status"] == "READY_CLIENT_APPROVED"
+    assert g3b["ack_pdf_sha256"] == ft.sha256_file(ack / "GSTR-3B_ack.pdf")
+    assert g1["ack_pdf_sha256"] == ""
+
+
+def test_log_arn_entry_marks_filed_on_time_or_late(tracker: Workspace) -> None:
+    ft.sync_filing_register([client()], ["11-2026"])
+
+    ft.log_arn_entry(GSTIN.lower(), "11-2026", "gstr1", "aa1234", "2026-12-10")
+    ft.log_arn_entry(GSTIN, "11-2026", "GSTR3B", "bb5678", "2026-12-23")
+    reg = ft.sync_filing_register([client()], ["11-2026"])
+
+    g1, g3b = register_row(reg, "11-2026", "GSTR1"), register_row(reg, "11-2026", "GSTR3B")
+    assert (g1["arn"], g1["filing_status"], g1["delay_days"]) == ("AA1234", "FILED_ON_TIME", "0")
+    assert (g3b["arn"], g3b["filing_status"], g3b["delay_days"], g3b["late_fee_rs"]) == ("BB5678", "FILED_LATE", "3", "150.00")
+
+
+def test_late_gstr3b_interest_uses_net_cash_from_draft(tracker: Workspace) -> None:
+    draft = tracker.period_dir(client(), "11-2026") / "07_GSTR3B_Draft"
+    draft.mkdir()
+    (draft / f"GSTR3B_Draft_{GSTIN}_112026.json").write_text(
+        json.dumps({"table_6_1_payment_setoff": {"net_cash_challan_payable": 10000}}), encoding="utf-8"
+    )
+    ft.sync_filing_register([client()], ["11-2026"])
+    ft.log_arn_entry(GSTIN, "11-2026", "GSTR3B", "arn1", "2026-12-23")
+
+    row = register_row(ft.sync_filing_register([client()], ["11-2026"]), "11-2026", "GSTR3B")
+    assert row["interest_rs"] == "14.79"
+
+
+def test_log_arn_entry_errors(tracker: Workspace) -> None:
+    with pytest.raises(FileNotFoundError):
+        ft.log_arn_entry(GSTIN, "11-2026", "GSTR1", "ARN1", "2026-12-01")
+
+    ft.sync_filing_register([client()], ["11-2026"])
+    with pytest.raises(ValueError, match="No matching entry"):
+        ft.log_arn_entry(GSTIN, "04-2026", "GSTR1", "ARN1", "2026-12-01")
+
+
+# ---------- notices ----------
+
+def test_sync_notices_creates_empty_register_and_notice_folders(tracker: Workspace) -> None:
+    df = ft.sync_and_evaluate_notices([client()])
+
+    assert df.empty
+    assert (tracker.reports / "annual" / FY / f"gst_notices_register_{FY}.csv").exists()
+    assert (tracker.clients / f"C999_{GSTIN}" / FY / "09_Notices_And_Replies").is_dir()
+
+
+def test_log_portal_notice_applies_default_sla_days_and_sections(
+    tracker: Workspace, capsys: pytest.CaptureFixture[str]
+) -> None:
+    ft.log_portal_notice(GSTIN.lower(), "asmt-10", "zd01", iso(-10), demand_rs=1500)
+    ft.log_portal_notice(GSTIN, "DRC-01A", "zd02", iso(-10))
+    ft.log_portal_notice(GSTIN, "OTHER", "zd03", iso(-10), section_invoked="Sec 16")
+
+    notices = read_notices(tracker).set_index("notice_ref_id")
+    assert notices.loc["ZD01", "reply_due_date"] == iso(20)  # ASMT-10: 30 days
+    assert notices.loc["ZD01", "section_invoked"] == "Sec 61"
+    assert notices.loc["ZD01", "demand_amount_rs"] == "1500.00"
+    assert notices.loc["ZD01", "client_code"] == "C999"
+    assert notices.loc["ZD02", "reply_due_date"] == iso(5)  # DRC-01A: 15 days
+    assert notices.loc["ZD02", "section_invoked"] == "Sec 73/74"
+    assert notices.loc["ZD03", "reply_due_date"] == iso(20)  # unknown form: 30 days
+    assert notices.loc["ZD03", "section_invoked"] == "Sec 16"
+    assert "[NOTICE LOGGED]" in capsys.readouterr().out
+
+
+def test_log_portal_notice_same_ref_replaces_row(tracker: Workspace) -> None:
+    ft.log_portal_notice(GSTIN, "ASMT-10", "ZD01", iso(0), demand_rs=100)
+    ft.log_portal_notice(GSTIN, "ASMT-10", "zd01", iso(0), demand_rs=250)
+
+    notices = read_notices(tracker)
+    assert len(notices) == 1
+    assert notices.loc[0, "demand_amount_rs"] == "250.00"
+
+
+def test_log_portal_notice_errors(tracker: Workspace) -> None:
+    with pytest.raises(ValueError, match="not found in client_master"):
+        ft.log_portal_notice("29AAAAA0000A1Z5", "ASMT-10", "ZD01", iso(0))
+
+    tracker.data.joinpath("client_master.csv").unlink()
+    with pytest.raises(FileNotFoundError):
+        ft.log_portal_notice(GSTIN, "ASMT-10", "ZD01", iso(0))
+
+
+@pytest.mark.parametrize(
+    "due_offset, expected",
+    [
+        (-3, "OVERDUE(3d)"),
+        (0, "URGENT_(0d_left)"),
+        (7, "URGENT_(7d_left)"),
+        (8, "OPEN(8d_left)"),
+        (45, "OPEN(45d_left)"),
+    ],
+)
+def test_notice_sla_status_from_days_remaining(tracker: Workspace, due_offset: int, expected: str) -> None:
+    ft.log_portal_notice(GSTIN, "ASMT-10", "ZD01", iso(-30), due_date_str=iso(due_offset))
+
+    row = read_notices(tracker).iloc[0]
+    assert row["sla_status"] == expected
+    assert row["days_remaining"] == str(due_offset)
+
+
+def test_log_notice_reply_closes_notice(tracker: Workspace, capsys: pytest.CaptureFixture[str]) -> None:
+    ft.log_portal_notice(GSTIN, "ASMT-10", "ZD01", iso(-30), due_date_str=iso(-1))
+    assert str(read_notices(tracker).loc[0, "sla_status"]).startswith("OVERDUE")
+
+    ft.log_notice_reply("zd01", "reply-arn-9", iso(0))
+    ft.sync_and_evaluate_notices([client()])
+
+    row = read_notices(tracker).iloc[0]
+    assert (row["reply_arn"], row["reply_filed_date"], row["sla_status"]) == ("REPLY-ARN-9", iso(0), "REPLIED_CLOSED")
+    assert "[NOTICE REPLY LOGGED]" in capsys.readouterr().out
+
+
+def test_log_notice_reply_errors(tracker: Workspace) -> None:
+    with pytest.raises(FileNotFoundError):
+        ft.log_notice_reply("ZD01", "ARN", iso(0))
+
+    ft.log_portal_notice(GSTIN, "ASMT-10", "ZD01", iso(0))
+    with pytest.raises(ValueError, match="not found"):
+        ft.log_notice_reply("NOPE", "ARN", iso(0))
+
+
+def test_sync_notices_hashes_matching_pdf(tracker: Workspace) -> None:
+    ft.log_portal_notice(GSTIN, "ASMT-10", "ZD-3301/26", iso(0))
+    pdf = tracker.clients / f"C999_{GSTIN}" / FY / "09_Notices_And_Replies" / "Notice_ZD330126.pdf"
+    pdf.write_bytes(b"notice")
+
+    ft.sync_and_evaluate_notices([client()])
+
+    assert read_notices(tracker).loc[0, "notice_pdf_sha256"] == ft.sha256_file(pdf)
+
+
+def test_partner_alert_dry_run_lists_escalation_tiers(
+    tracker: Workspace, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("PARTNER_ALERT_EMAILS", "partner@example.com")
+    ft.log_portal_notice(GSTIN, "ASMT-10", "LATE1", iso(-30), due_date_str=iso(-2))
+    ft.log_portal_notice(GSTIN, "ASMT-10", "SOON1", iso(-30), due_date_str=iso(1))
+    ft.log_portal_notice(GSTIN, "ASMT-10", "WEEK1", iso(-30), due_date_str=iso(6))
+    ft.log_portal_notice(GSTIN, "ASMT-10", "FAR1", iso(-30), due_date_str=iso(40))
+    capsys.readouterr()
+
+    ft.send_partner_notice_sla_alerts(read_notices(tracker), dry_run=True)
+
+    out = capsys.readouterr().out
+    assert "[DRY RUN] Would email partner alert to partner@example.com" in out
+    assert "[OVERDUE]" in out and "[CRITICAL_48H]" in out and "[URGENT_7D]" in out
+    assert "FAR1" not in out
+    assert not (tracker.reports / "annual" / FY / "sent_notice_sla_alerts_log.csv").exists()
+
+
+# ---------- run_step11 ----------
+
+def test_run_step11_smoke_without_alerts(tracker: Workspace, capsys: pytest.CaptureFixture[str]) -> None:
+    ft.log_portal_notice(GSTIN, "ASMT-10", "ZD01", iso(-30), due_date_str=iso(3))
+    capsys.readouterr()
+
+    ft.run_step11(period="11-2026", send_alerts=False)
+
+    out = capsys.readouterr().out
+    assert "STEP 11-N FILING & ARN TRACKER | Period: 11-2026" in out
+    assert "ACTIVE PORTAL NOTICES" in out and "URGENT_(3d_left)" in out
+    assert "[Saved] Filing Register" in out
+    reg = read_register(tracker)
+    assert set(reg["period"]) == {"11-2026"}
+    assert len(reg) == 2
+
+
+def test_run_step11_annual_writes_gstr9_workbook(tracker: Workspace, capsys: pytest.CaptureFixture[str]) -> None:
+    ft.run_step11(period="11-2026", run_annual=True)
+
+    reg = read_register(tracker)
+    assert len(reg) == len(ft.FY_PERIODS) * 2
+    xlsx = tracker.reports / "annual" / FY / f"GSTR9_Annual_Audit_{FY}.xlsx"
+    sheets = pd.read_excel(xlsx, sheet_name=None)
+    assert set(sheets) == {"GSTR9_9C_Annual_Rollup", "Monthly_ARN_Register", "Portal_Notices_Tracker"}
+    rollup = sheets["GSTR9_9C_Annual_Rollup"].iloc[0]
+    assert rollup["client_code"] == "C999"
+    assert rollup["returns_filed"] == 0
+    assert rollup["gstr9_readiness"] == "TALLIED_FOR_GSTR9"
+    assert "ANNUAL GSTR-9" in capsys.readouterr().out
+
+
+def test_run_step11_requires_client_master(tracker: Workspace) -> None:
+    tracker.data.joinpath("client_master.csv").unlink()
+    with pytest.raises(FileNotFoundError):
+        ft.run_step11()

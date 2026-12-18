@@ -1,0 +1,62 @@
+[project]
+name = "gst-auto"
+version = "0.1.0"
+description = "GST client folder provisioning, invoice intake and GSTR-1/2B/3B automation"
+readme = "README.md"
+requires-python = ">=3.11,<3.14"
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Typing :: Typed",
+]
+dependencies = [
+    "google-genai>=1.0.0",
+    "pandas>=2.2.0",
+    "openpyxl>=3.1.2",
+    "xlrd>=2.0.1",
+    "pymupdf>=1.24.0",
+    "pillow>=10.3.0",
+    "watchdog>=4.0.0",
+]
+
+[project.scripts]
+gst = "gst_auto.cli:main"
+
+[tool.poetry]
+packages = [{ include = "gst_auto", from = "src" }]
+
+[tool.poetry.group.dev.dependencies]
+pytest = ">=8.0"
+mypy = ">=1.19"
+ruff = ">=0.14"
+pandas-stubs = ">=2.2"
+types-openpyxl = ">=3.1"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+
+[tool.mypy]
+python_version = "3.11"
+files = ["src", "tests"]
+mypy_path = ["src", "typings"]
+strict = true
+warn_return_any = true
+warn_unused_configs = true
+warn_unreachable = true
+namespace_packages = true
+explicit_package_bases = true
+
+[tool.ruff]
+line-length = 150
+target-version = "py311"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["ANN", "I", "UP", "RUF", "B", "PYI", "TCH", "FA"]
+
+[build-system]
+requires = ["poetry-core>=2.0.0,<3.0.0"]
+build-backend = "poetry.core.masonry.api"
