@@ -6,20 +6,10 @@ from gst_auto import __version__
 
 # command -> (module with a main() function, one-line description)
 COMMANDS: dict[str, tuple[str, str]] = {
-    "setup-clients": ("gst_auto.pipeline.setup_clients", "Provision client folder trees from data/client_master.csv"),
     "intake": ("gst_auto.pipeline.intake", "Watch GST_Clients uploads and extract invoices (Gemini OCR)"),
+    "bill-review": ("gst_auto.pipeline.bill_review", "Queue and review processed bills for operator approval"),
+    "tally-export": ("gst_auto.pipeline.tally_export", "Export canonical bills as Tally Prime voucher XML"),
     "intake-status": ("gst_auto.pipeline.intake_status", "Show which clients have uploaded files for a period"),
-    "hygiene": ("gst_auto.pipeline.hygiene", "Run GSTIN/state/HSN/tax-slab hygiene checks"),
-    "gstr1": ("gst_auto.pipeline.gstr1_builder", "Build and freeze GSTR-1 snapshots"),
-    "gstr2b": ("gst_auto.pipeline.gstr2b_reconciler", "Reconcile purchases against GSTR-2B"),
-    "gstr3b": ("gst_auto.pipeline.gstr3b_and_challan_alerts", "Compute GSTR-3B liability, challans and approval emails"),
-    "filing": ("gst_auto.pipeline.filing_tracker_and_audit", "Filing register, notice SLAs and GSTR-9 audit"),
-    "overview": ("gst_auto.pipeline.practice_overview", "Build the practice-wide health dashboard workbook"),
-    "fetch-gmail": ("gst_auto.notify.fetch_gmail_attachments", "Download client attachments and 3B approvals from Gmail"),
-    "send-reminders": ("gst_auto.notify.send_reminders", "Email upload reminders to pending clients"),
-    "send-vendor-reminders": ("gst_auto.notify.send_vendor_reminders", "Email vendors with missing/mismatched 2B invoices"),
-    "sample-data": ("gst_auto.devtools.generate_sample_test", "Generate (or --cleanup-test) demo client C999 data"),
-    "spec-pdf": ("gst_auto.devtools.tech_spec", "Build the techno-functional specification PDF"),
 }
 
 

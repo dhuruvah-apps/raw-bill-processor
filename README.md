@@ -36,25 +36,14 @@ GST_Automation/
 │   ├── cli.py / __main__.py               # `gst <command>` / `python -m gst_auto <command>` dispatcher
 │   ├── core/                              # workspace paths, run logging, exception lifecycle helpers
 │   ├── pipeline/
-│   │   ├── setup_clients.py               # gst setup-clients    — provisions 12-month folder trees
 │   │   ├── intake.py                      # gst intake           — live watcher + Gemini OCR + Excel/CSV/PDF router
+│   │   ├── bill_review.py                 # gst bill-review      — queue and approve/reject processed bills
+│   │   ├── tally_export.py / tally_xml.py # gst tally-export     — Tally Prime voucher XML from canonical bills
 │   │   ├── intake_status.py               # gst intake-status    — upload status & pending_reminders CSV
-│   │   ├── hygiene.py                     # gst hygiene          — Mod-36 GSTIN checksum, state tax split, HSN & slab checks
-│   │   ├── gstr1_builder.py               # gst gstr1            — GSTR-1 JSON (incl. Nil) & SHA-256 snapshots
-│   │   ├── gstr2b_reconciler.py           # gst gstr2b           — purchases vs. GSTR-2B JSON/Excel + IMS actions
-│   │   ├── gstr3b_and_challan_alerts.py   # gst gstr3b           — Sec 49A/49B set-offs, PMT-06 challans & approval emails
-│   │   ├── filing_tracker_and_audit.py    # gst filing           — ARNs, notice SLAs, partner alerts & GSTR-9/9C audit
-│   │   └── practice_overview.py           # gst overview         — executive 20-client dashboard workbook
-│   ├── notify/
-│   │   ├── fetch_gmail_attachments.py     # gst fetch-gmail      — client attachments + GSTR-3B "APPROVED" replies
-│   │   ├── send_reminders.py              # gst send-reminders   — data-collection reminders to pending clients
-│   │   └── send_vendor_reminders.py       # gst send-vendor-reminders — vendors missing from GSTR-2B (optional client CC)
-│   └── devtools/                          # gst sample-data (demo client C999, --cleanup-test), gst spec-pdf
 ├── tests/                                 # pytest suite (poetry run pytest)
 │
 ├── scripts/
-│   ├── setup_and_run_phase1.ps1           # 9:00 AM Task Scheduler + Wake-to-Run + Desktop Toast orchestrator
-│   └── gst_menu.ps1                       # One-click interactive console (Options 0–10) for daily staff use
+│   └── gst_menu.ps1                       # Raw bill processing and Tally export menu (Options 0–5)
 │
 └── GST_Clients/
     └── {ClientCode}_{15DigitGSTIN}/
@@ -77,11 +66,24 @@ GST_Automation/
 pyenv local 3.13.1          # version pinned in .python-version
 poetry install              # installs the package + the `gst` command
 poetry run gst --help       # list commands
-poetry run gst hygiene 11-2026
+poetry run gst intake --retry-failed  # retry files quarantined after bill-processing failures
+poetry run gst tally-export 11-2026  # export canonical bills as Tally Prime voucher XML
+poetry run gst bill-review 11-2026 --queue  # queue and review processed bills
 poetry run pytest           # run tests
 poetry run mypy             # strict type check (src + tests)
 poetry run ruff check src tests   # lint (annotations, import order, modern syntax)
 ```
+
+### Raw bill processing and Tally export
+
+The intake stage accepts camera/scanner images, PDF scans and spreadsheet uploads. Gemini extracts invoice
+line items and fields from handwritten or printed bills, while deterministic enrichment fills state codes
+from GSTINs, HSN/SAC from item descriptions, and GST tax splits from bill totals or printed tax rates.
+Unavailable values remain blank instead of being invented.
+
+Run `poetry run gst tally-export 11-2026` after intake to create one Tally Prime voucher-import XML per
+client in `02_Processed`. The XML uses the client legal name as the current Tally company and assumes the
+party, Sales/Purchase, CGST, SGST, IGST and CESS ledgers already exist in that company.
 
 The **workspace** (where `data/`, `GST_Clients/`, `reports/`, `logs/` and `.env` live) is the folder in the
 `GST_AUTO_HOME` environment variable, or the current directory if it is not set — run commands from the

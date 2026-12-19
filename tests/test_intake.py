@@ -2,17 +2,17 @@
 from __future__ import annotations
 
 import re
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, NoReturn
 
 import numpy as np
 import pandas as pd
 import pytest
+from PIL import Image
 
 from gst_auto.pipeline import intake
 
 if TYPE_CHECKING:
-    from pathlib import Path
-
     from tests.sample_clients import Workspace
 
 CLIENT_GSTIN = "33AABCT1234D1Z1"
@@ -146,6 +146,20 @@ def test_parse_mixed_dates_invalid_and_blank_become_missing() -> None:
     assert intake.parse_mixed_dates(s).isna().all()
 
 
+def test_infer_hsn_sac_for_common_bill_items() -> None:
+    assert intake.infer_hsn_sac("Choco Almond Cake") == "1905"
+    assert intake.infer_hsn_sac("Birthday Candle") == "3406"
+    assert intake.infer_hsn_sac("Pepsi / Sprite") == "2202"
+    assert intake.infer_hsn_sac("Unknown item") == ""
+
+
+def test_infer_tax_rate_for_common_bill_items() -> None:
+    assert intake.infer_tax_rate("Choco Almond Cake") == 5.0
+    assert intake.infer_tax_rate("Birthday Candle") == 18.0
+    assert intake.infer_tax_rate("Pepsi / Sprite") == 28.0
+    assert intake.infer_tax_rate("Unknown item") == 0.0
+
+
 # ---------- parse_context_from_path ----------
 def test_parse_context_from_raw_uploads_path(tmp_path: Path) -> None:
     period_dir = tmp_path / "C001_33aabct1234d1z1" / "2026-27" / "11-2026"
@@ -179,6 +193,23 @@ def test_append_deduplicated_csv_custom_subset_column(tmp_path: Path) -> None:
     intake.append_deduplicated_csv(path, pd.DataFrame({"k": ["x"], "v": [1]}), subset_col="k")
     intake.append_deduplicated_csv(path, pd.DataFrame({"k": ["x"], "v": [2]}), subset_col="k")
     assert pd.read_csv(path)["v"].tolist() == [2]
+
+
+def test_append_deduplicated_csv_reorders_existing_columns(tmp_path: Path) -> None:
+    path = tmp_path / "out.csv"
+    pd.DataFrame({"record_hash": ["old"], "source_file": ["old.csv"], "value": [1]}).to_csv(path, index=False)
+
+    intake.append_deduplicated_csv(
+        path,
+        pd.DataFrame({
+            "record_hash": ["new"],
+            "counterparty_name": ["Buyer"],
+            "source_file": ["new.csv"],
+            "value": [2],
+        }),
+    )
+
+    assert pd.read_csv(path).columns.tolist() == ["record_hash", "counterparty_name", "source_file", "value"]
 
 
 # ---------- get_ai_client ----------
@@ -262,7 +293,7 @@ def test_missing_optional_columns_use_defaults(period: Period) -> None:
 
     row = period.canonical().iloc[0]
     assert row["voucher_type"] == "INV"
-    assert row["pos_state_code"] == "00"
+    assert row["pos_state_code"] == "33"
     assert row["hsn_sac"] == ""
     assert (period.archive / "sales_min.csv").exists()
 
@@ -406,6 +437,41 @@ def test_successful_rerun_keeps_other_files_failures(period: Period) -> None:
     assert (period.exceptions / "FAILED_sales_b.xlsx").exists()
 
 
+def test_retry_failed_files_restores_and_reprocesses_failed_copy(
+    workspace: Workspace,
+    period: Period,
+) -> None:
+    workspace.bind(intake)
+    failed_path = period.raw / "sales_retry.xlsx"
+    failed_path.write_bytes(b"junk")
+    intake.process_single_file(failed_path)
+    failed_copy = period.exceptions / "FAILED_sales_retry.xlsx"
+    assert failed_copy.exists()
+
+    pd.DataFrame([invoice()]).to_excel(failed_copy, index=False)
+
+    assert intake.retry_failed_files() == 0
+    assert not failed_copy.exists()
+    assert not failed_path.exists()
+    assert (period.archive / "sales_retry.xlsx").exists()
+    assert period.canonical()["invoice_no"].tolist() == ["INV-1"]
+
+
+def test_retry_failed_option_returns_success_without_starting_watcher(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[bool] = []
+    def fake_retry() -> int:
+        calls.append(True)
+        return 0
+
+    monkeypatch.setattr(intake, "setup_logging", lambda: None)
+    monkeypatch.setattr(intake, "retry_failed_files", fake_retry)
+
+    assert intake.main(["--retry-failed"]) == 0
+    assert calls == [True]
+
+
 def test_image_upload_uses_extraction_result(period: Period, monkeypatch: pytest.MonkeyPatch) -> None:
     extracted = {
         "voucher_type": "INV", "seller_gstin": CLIENT_GSTIN, "buyer_gstin": VENDOR_GSTIN,
@@ -426,6 +492,111 @@ def test_image_upload_uses_extraction_result(period: Period, monkeypatch: pytest
     assert calls == [{"image_path": path}]
     row = period.canonical().iloc[0]
     assert (row["supply_direction"], row["counterparty_gstin"], row["invoice_no"]) == ("SALES", VENDOR_GSTIN, "IMG-1")
+
+
+def test_multipage_tiff_uses_each_frame(period: Period, monkeypatch: pytest.MonkeyPatch) -> None:
+    extracted = {
+        "voucher_type": "INV", "seller_gstin": CLIENT_GSTIN, "buyer_gstin": VENDOR_GSTIN,
+        "invoice_no": "TIFF-1", "invoice_date": "2026-11-07", "taxable_value": 1000,
+        "grand_total": 1180,
+    }
+    calls: list[Path] = []
+    def fake_gemini(**kw: object) -> dict[str, Any]:
+        image_path = kw["image_path"]
+        assert isinstance(image_path, Path)
+        calls.append(image_path)
+        return extracted
+
+    monkeypatch.setattr(intake, "call_gemini_with_retry", fake_gemini)
+    path = period.raw / "sales_scan.tiff"
+    first = Image.new("RGB", (10, 10), "white")
+    second = Image.new("RGB", (10, 10), "black")
+    first.save(path, format="TIFF", save_all=True, append_images=[second])
+
+    intake.process_single_file(path)
+
+    assert len(calls) == 2
+    assert not any(call.exists() for call in calls)
+    assert period.canonical()["invoice_no"].tolist() == ["TIFF-1"]
+
+
+def test_handwritten_image_fills_missing_state_hsn_and_taxes(
+    period: Period,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    extracted = {
+        "voucher_type": "INV",
+        "seller_gstin": VENDOR_GSTIN,
+        "buyer_gstin": CLIENT_GSTIN,
+        "counterparty_name": "Vendor Pvt Ltd",
+        "buyer_name": "Vendor Pvt Ltd",
+        "supply_direction": "PURCHASE",
+        "invoice_no": "HAND-1",
+        "invoice_date": "2026-11-07",
+        "taxable_value": 1000,
+        "grand_total": 1180,
+        "place_of_supply_printed": False,
+        "items": [{
+            "item_description": "Technical consulting",
+            "hsn_sac": "9983",
+            "taxable_value": 1000,
+            "tax_rate": 18,
+        }],
+    }
+    monkeypatch.setattr(intake, "call_gemini_with_retry", lambda **_: extracted)
+    path = period.raw / "purchase_handwritten.png"
+    path.write_bytes(b"fake image")
+
+    intake.process_single_file(path)
+
+    row = period.canonical().iloc[0]
+    assert row["supply_direction"] == "PURCHASE"
+    assert row["pos_state_code"] == "33"
+    assert row["hsn_sac"] == "9983"
+    assert float(row["cgst"]) == 90.0
+    assert float(row["sgst"]) == 90.0
+    assert float(row["grand_total"]) == 1180.0
+    assert "Technical consulting" in row["items_json"]
+
+
+def test_sales_order_uses_buyer_name_and_enriches_each_item(
+    period: Period,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    extracted = {
+        "voucher_type": "INV",
+        "seller_name": "RIDDHI SIDDHI ENTERPRISES",
+        "buyer_name": "Rohit Pathak",
+        "counterparty_name": "RIDDHI SIDDHI ENTERPRISES",
+        "supply_direction": "SALES",
+        "invoice_no": "6730",
+        "invoice_date": "2016-11-22",
+        "place_of_supply_printed": False,
+        "discount": 0,
+        "grand_total": 1000,
+        "items": [
+            {"item_description": "Choco Almond Cake", "quantity": 2, "rate": 850},
+            {"item_description": "Birthday Candle", "quantity": 1, "rate": 50},
+        ],
+    }
+    monkeypatch.setattr(intake, "call_gemini_with_retry", lambda **_: extracted)
+    path = period.raw / "bill1.png"
+    path.write_bytes(b"fake image")
+
+    intake.process_single_file(path)
+
+    row = period.canonical().iloc[0]
+    assert row["supply_direction"] == "SALES"
+    assert row["counterparty_name"] == "Rohit Pathak"
+    assert row["pos_state_code"] == "33"
+    assert float(row["taxable_value"]) == 1750.0
+    assert float(row["grand_total"]) == 1844.0
+    assert float(row["cgst"]) == 47.0
+    assert float(row["sgst"]) == 47.0
+    assert '"hsn_sac": "1905"' in row["items_json"]
+    assert '"hsn_sac": "3406"' in row["items_json"]
+    assert '"tax_rate": 5.0' in row["items_json"]
+    assert '"tax_rate": 18.0' in row["items_json"]
 
 
 @pytest.mark.parametrize("name", [".hidden.csv", "notes.txt"])

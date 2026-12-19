@@ -5,6 +5,7 @@ import json
 import os
 import re
 import shutil
+import sys
 import time
 from pathlib import Path
 from typing import Any, Literal
@@ -23,17 +24,35 @@ from gst_auto.core.workspace import CLIENTS_DIR
 
 # ================= CONFIGURATION =================
 BASE_DIR = CLIENTS_DIR
-GEMINI_MODEL = "gemini-2.5-flash-lite"
+GEMINI_MODEL = "gemini-3.5-flash-lite"
 API_DELAY_SECONDS = 6.0
-SUPPORTED_EXTS = {".csv", ".xls", ".xlsx", ".pdf", ".jpg", ".jpeg", ".png"}
+SUPPORTED_EXTS = {".csv", ".xls", ".xlsx", ".pdf", ".jpg", ".jpeg", ".png", ".tif", ".tiff", ".bmp", ".webp"}
+IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".tif", ".tiff", ".bmp", ".webp"}
 
 GSTIN_REGEX = re.compile(r"^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$")
+
+ITEM_GST_HINTS = [
+    ("cake", "1905", 5.0),
+    ("candle", "3406", 18.0),
+    ("balloon", "9505", 18.0),
+    ("ballons", "9505", 18.0),
+    ("chocolate", "1806", 18.0),
+    ("pepsi", "2202", 28.0),
+    ("sprite", "2202", 28.0),
+    ("mask", "9505", 18.0),
+    ("samosa", "1905", 5.0),
+    ("snack", "1905", 5.0),
+    ("delivery", "9967", 18.0),
+    ("consulting", "9983", 18.0),
+    ("software", "9983", 18.0),
+    ("service", "9983", 18.0),
+]
 
 CANONICAL_COLUMNS = [
     "record_hash", "client_gstin", "return_period", "supply_direction",
     "voucher_type", "invoice_no", "invoice_date", "counterparty_gstin",
-    "pos_state_code", "hsn_sac", "taxable_value", "cgst", "sgst",
-    "igst", "cess", "grand_total", "source_file"
+    "counterparty_name", "pos_state_code", "hsn_sac", "taxable_value",
+    "cgst", "sgst", "igst", "cess", "grand_total", "items_json", "source_file"
 ]
 
 HEADER_MAP = {
@@ -45,6 +64,9 @@ HEADER_MAP = {
     "supplier gstin": "seller_gstin",
     "buyer gstin": "buyer_gstin",
     "recipient gstin": "buyer_gstin",
+    "party name": "counterparty_name",
+    "vendor name": "counterparty_name",
+    "customer name": "counterparty_name",
     "voucher no": "invoice_no",
     "invoice number": "invoice_no",
     "inv no": "invoice_no",
@@ -66,18 +88,45 @@ GST_SCHEMA = {
         "voucher_type": {"type": "STRING", "description": "INV, CRN, or DBN"},
         "seller_gstin": {"type": "STRING", "description": "15-digit GSTIN of the supplier/issuer"},
         "buyer_gstin": {"type": "STRING", "description": "15-digit GSTIN of the recipient/billed-to party"},
+        "counterparty_name": {"type": "STRING", "description": "Vendor/customer legal name from the bill"},
+        "seller_name": {"type": "STRING", "description": "Supplier/issuer name printed on the bill"},
+        "buyer_name": {"type": "STRING", "description": "Customer/recipient name printed on the bill"},
+        "supply_direction": {"type": "STRING", "description": "SALES for sales/order documents, PURCHASE for purchase bills"},
         "invoice_no": {"type": "STRING"},
         "invoice_date": {"type": "STRING", "description": "YYYY-MM-DD format"},
         "pos_state_code": {"type": "STRING", "description": "2-digit Indian state code"},
+        "place_of_supply_printed": {"type": "BOOLEAN", "description": "True only when a state/place of supply is printed"},
         "hsn_sac": {"type": "STRING"},
+        "tax_rate": {"type": "NUMBER", "description": "Combined GST rate percentage, if printed"},
         "taxable_value": {"type": "NUMBER"},
+        "discount": {"type": "NUMBER", "description": "Printed discount or adjustment, if present"},
         "cgst": {"type": "NUMBER"},
         "sgst": {"type": "NUMBER"},
         "igst": {"type": "NUMBER"},
         "cess": {"type": "NUMBER"},
         "grand_total": {"type": "NUMBER"},
+        "items": {
+            "type": "ARRAY",
+            "description": "Bill line items. Extract every item visible on the bill.",
+            "items": {
+                "type": "OBJECT",
+                "properties": {
+                    "item_description": {"type": "STRING"},
+                    "hsn_sac": {"type": "STRING"},
+                    "quantity": {"type": "NUMBER"},
+                    "unit": {"type": "STRING"},
+                    "rate": {"type": "NUMBER"},
+                    "taxable_value": {"type": "NUMBER"},
+                    "tax_rate": {"type": "NUMBER"},
+                    "cgst": {"type": "NUMBER"},
+                    "sgst": {"type": "NUMBER"},
+                    "igst": {"type": "NUMBER"},
+                    "cess": {"type": "NUMBER"},
+                },
+            },
+        },
     },
-    "required": ["invoice_no", "invoice_date", "taxable_value", "grand_total"],
+    "required": ["invoice_no", "invoice_date", "items"],
 }
 
 EXTRACTION_PROMPT = """
@@ -85,8 +134,16 @@ Extract Indian GST invoice/receipt fields accurately from this document.
 - voucher_type: 'INV' for Tax Invoice/Bill, 'CRN' for Credit Note, 'DBN' for Debit Note.
 - seller_gstin: 15-character GSTIN of the vendor/supplier issuing the bill (empty string if absent).
 - buyer_gstin: 15-character GSTIN of the customer/recipient being billed (empty string if B2C).
+- counterparty_name: vendor/customer legal name printed on the bill.
+- seller_name: supplier/issuer name printed on the bill.
+- buyer_name: customer/recipient name printed on the bill.
+- supply_direction: 'SALES' for sales/order documents, 'PURCHASE' for purchase bills.
 - pos_state_code: 2-digit state code from Place of Supply or recipient state (e.g., '33' for Tamil Nadu).
-- Set missing tax values (cgst, sgst, igst, cess) to 0.
+- place_of_supply_printed: true only when a state or place of supply is printed. Otherwise false.
+- items: extract each bill line item. Infer hsn_sac only when the description clearly maps to a standard code.
+- Use bill totals and tax rates to fill missing tax values. Do not invent a tax rate or HSN/SAC.
+- Extract a printed discount separately. If no discount is printed, leave it at zero.
+- Preserve a printed zero tax value as zero; leave unavailable values empty.
 """
 
 _ai_client: genai.Client | None = None
@@ -167,9 +224,22 @@ def extract_from_file(file_path: Path) -> pd.DataFrame:
                 rows.append(data)
         return pd.DataFrame(rows)
 
-    if ext in {".jpg", ".jpeg", ".png"}:
+    if ext in IMAGE_EXTS and ext not in {".tif", ".tiff"}:
         data = call_gemini_with_retry(image_path=file_path)
         return pd.DataFrame([data])
+
+    if ext in {".tif", ".tiff"}:
+        tiff_rows: list[dict[str, Any]] = []
+        with Image.open(file_path) as img:
+            for frame_idx in range(getattr(img, "n_frames", 1)):
+                img.seek(frame_idx)
+                tmp_img = file_path.parent / f".tmp_{file_path.stem}_p{frame_idx}.png"
+                img.convert("RGB").save(tmp_img)
+                try:
+                    tiff_rows.append(call_gemini_with_retry(image_path=tmp_img))
+                finally:
+                    tmp_img.unlink(missing_ok=True)
+        return pd.DataFrame(tiff_rows)
 
     raise ValueError(f"Unsupported extension: {ext}")
 
@@ -243,6 +313,8 @@ def append_deduplicated_csv(csv_path: Path, new_df: pd.DataFrame, subset_col: st
     if csv_path.exists():
         existing = pd.read_csv(csv_path, dtype=str)
         combined = pd.concat([existing, new_df.astype(str)], ignore_index=True)
+        column_order = [*new_df.columns, *(col for col in existing.columns if col not in new_df.columns)]
+        combined = combined.reindex(columns=column_order)
     else:
         combined = new_df.astype(str)
     combined = combined.drop_duplicates(subset=[subset_col], keep="last")
@@ -257,6 +329,140 @@ def parse_mixed_dates(series: pd.Series[Any]) -> pd.Series[str]:
     parsed.loc[~iso_mask] = pd.to_datetime(s.loc[~iso_mask], dayfirst=True, format="mixed", errors="coerce")
     formatted: pd.Series[str] = parsed.dt.strftime("%Y-%m-%d")
     return formatted
+
+def _clean_text(value: object) -> str:
+    if pd.isna(value):
+        return ""
+    text = str(value).strip()
+    return "" if text.upper() in {"NAN", "NONE", "NULL"} else text
+
+def _number(value: object) -> float:
+    if pd.isna(value) or str(value).strip() == "":
+        return 0.0
+    number = pd.to_numeric(str(value), errors="coerce")
+    return float(number) if pd.notna(number) else 0.0
+
+def _is_true(value: object) -> bool:
+    if isinstance(value, bool):
+        return value
+    return str(value).strip().lower() in {"true", "1", "yes"}
+
+def infer_hsn_sac(description: object) -> str:
+    text = _clean_text(description).lower()
+    for hint, hsn_sac, _ in ITEM_GST_HINTS:
+        if hint in text:
+            return hsn_sac
+    return ""
+
+def infer_tax_rate(description: object) -> float:
+    text = _clean_text(description).lower()
+    for hint, _, tax_rate in ITEM_GST_HINTS:
+        if hint in text:
+            return tax_rate
+    return 0.0
+
+def _item_taxable(item: dict[str, Any]) -> float:
+    taxable = _number(item.get("taxable_value"))
+    if taxable <= 0:
+        taxable = _number(item.get("quantity")) * _number(item.get("rate"))
+    return taxable
+
+def gstin_state_code(gstin: object) -> str:
+    clean = _clean_text(gstin).upper()
+    return clean[:2] if len(clean) >= 2 and clean[:2].isdigit() else ""
+
+def _items_from_row(row: pd.Series[Any]) -> list[dict[str, Any]]:
+    items = row.get("items")
+    if isinstance(items, list):
+        parsed = [dict(item) for item in items if isinstance(item, dict)]
+        if parsed:
+            for item in parsed:
+                item["taxable_value"] = _item_taxable(item)
+            return parsed
+
+    taxable = _number(row.get("taxable_value"))
+    return [{
+        "item_description": _clean_text(row.get("counterparty_name")) or "Bill item",
+        "hsn_sac": _clean_text(row.get("hsn_sac")),
+        "taxable_value": taxable,
+        "tax_rate": _number(row.get("tax_rate")),
+        "cgst": _number(row.get("cgst")),
+        "sgst": _number(row.get("sgst")),
+        "igst": _number(row.get("igst")),
+        "cess": _number(row.get("cess")),
+    }]
+
+def enrich_bill_row(row: pd.Series[Any], client_gstin: str) -> pd.Series[Any]:
+    """Fill deterministic fields from GSTINs, bill totals and extracted line items."""
+    enriched = row.copy()
+    client_state = gstin_state_code(client_gstin)
+    counterparty_gstin = _clean_text(row.get("counterparty_gstin")).upper()
+    pos_state = _clean_text(row.get("pos_state_code"))
+    if not _is_true(row.get("place_of_supply_printed")):
+        pos_state = client_state
+    elif not pos_state:
+        pos_state = gstin_state_code(counterparty_gstin) or client_state
+    elif pos_state.isdigit():
+        pos_state = pos_state.zfill(2)
+    enriched["pos_state_code"] = pos_state
+
+    items = _items_from_row(row)
+    hsn_sac = _clean_text(row.get("hsn_sac"))
+    if not hsn_sac:
+        hsn_sac = next((_clean_text(item.get("hsn_sac")) for item in items if _clean_text(item.get("hsn_sac"))), "")
+    if not hsn_sac:
+        hsn_sac = next((infer_hsn_sac(item.get("item_description")) for item in items if infer_hsn_sac(item.get("item_description"))), "")
+    enriched["hsn_sac"] = hsn_sac
+
+    taxable = _number(row.get("taxable_value"))
+    if taxable <= 0:
+        taxable = sum(_number(item.get("taxable_value")) for item in items)
+    enriched["taxable_value"] = taxable
+
+    tax_values = {name: _number(row.get(name)) for name in ["cgst", "sgst", "igst", "cess"]}
+    grand_total = _number(row.get("grand_total"))
+    discount = _number(row.get("discount"))
+    tax_rate = _number(row.get("tax_rate"))
+    if tax_rate <= 0:
+        tax_rate = next((_number(item.get("tax_rate")) for item in items if _number(item.get("tax_rate")) > 0), 0.0)
+    if sum(tax_values.values()) == 0 and taxable > 0:
+        item_tax = 0.0
+        for item in items:
+            item_rate = _number(item.get("tax_rate")) or infer_tax_rate(item.get("item_description")) or tax_rate
+            item_taxable = _number(item.get("taxable_value"))
+            if item_rate > 0 and item_taxable > 0:
+                item_tax += item_taxable * item_rate / 100
+        if item_tax > 0:
+            if pos_state == client_state:
+                tax_values["cgst"] = item_tax / 2
+                tax_values["sgst"] = item_tax / 2
+            else:
+                tax_values["igst"] = item_tax
+        elif grand_total > taxable:
+            inferred_tax = grand_total - taxable
+            if pos_state == client_state:
+                tax_values["cgst"] = inferred_tax / 2
+                tax_values["sgst"] = inferred_tax / 2
+            else:
+                tax_values["igst"] = inferred_tax
+
+    for name, value in tax_values.items():
+        enriched[name] = value
+    expected_total = taxable - discount + sum(tax_values.values())
+    if grand_total <= 0 or (discount <= 0 and abs(grand_total - expected_total) > 1.5):
+        grand_total = expected_total
+    enriched["grand_total"] = grand_total
+
+    for item in items:
+        item.setdefault("item_description", "Bill item")
+        item["item_description"] = _clean_text(item.get("item_description")) or "Bill item"
+        item["hsn_sac"] = _clean_text(item.get("hsn_sac")) or infer_hsn_sac(item.get("item_description")) or hsn_sac
+        item["taxable_value"] = _item_taxable(item)
+        item["tax_rate"] = _number(item.get("tax_rate")) or infer_tax_rate(item.get("item_description")) or tax_rate
+        for name in ["cgst", "sgst", "igst", "cess"]:
+            item[name] = _number(item.get(name))
+    enriched["items_json"] = json.dumps(items, ensure_ascii=False, default=str)
+    return enriched
 
 def process_single_file(file_path: Path) -> None:
     if not file_path.exists() or file_path.name.startswith(".") or file_path.suffix.lower() not in SUPPORTED_EXTS:
@@ -290,16 +496,30 @@ def process_single_file(file_path: Path) -> None:
 
         df["voucher_type"] = column("voucher_type", "INV").fillna("INV").astype(str).str.upper().str.strip()
         df["invoice_no"] = column("invoice_no", "").fillna("").astype(str).str.strip()
-        df["pos_state_code"] = column("pos_state_code", "").fillna("").astype(str).str.strip().str.zfill(2)
+        df["counterparty_name"] = column("counterparty_name", "").fillna("").astype(str).str.strip()
+        df["seller_name"] = column("seller_name", "").fillna("").astype(str).str.strip()
+        df["buyer_name"] = column("buyer_name", "").fillna("").astype(str).str.strip()
+        df["pos_state_code"] = column("pos_state_code", "").fillna("").astype(str).str.strip()
+        if "place_of_supply_printed" in df.columns:
+            df["place_of_supply_printed"] = column("place_of_supply_printed", False).fillna(df["pos_state_code"].ne(""))
+        else:
+            df["place_of_supply_printed"] = df["pos_state_code"].ne("")
         df["hsn_sac"] = column("hsn_sac", "").fillna("").astype(str).str.strip()
         df["invoice_date"] = parse_mixed_dates(column("invoice_date", ""))
 
         for col in ["taxable_value", "cgst", "sgst", "igst", "cess", "grand_total"]:
-            df[col] = pd.to_numeric(column(col, 0), errors="coerce").fillna(0.0)
+            df[col] = pd.to_numeric(column(col, 0).tolist(), errors="coerce")
 
         classified = df.apply(lambda r: classify_direction_and_counterparty(r, file_hint), axis=1)
         df["supply_direction"] = [c[0] for c in classified]
         df["counterparty_gstin"] = [c[1] for c in classified]
+        df["counterparty_name"] = df.apply(
+            lambda r: r["buyer_name"] if r["supply_direction"] == "SALES" and r["buyer_name"]
+            else r["seller_name"] if r["supply_direction"] == "PURCHASE" and r["seller_name"]
+            else r["counterparty_name"],
+            axis=1,
+        )
+        df = df.apply(lambda r: enrich_bill_row(r, client_gstin), axis=1)
 
         df["record_hash"] = df.apply(
             lambda r: make_hash(r["client_gstin"], r["supply_direction"], r["counterparty_gstin"], r["invoice_no"], return_period),
@@ -339,8 +559,45 @@ def sweep_existing_backlog() -> None:
         if raw_file.is_file():
             process_single_file(raw_file)
 
-def main() -> None:
+def retry_failed_files() -> int:
+    """Restore failed bill copies to raw uploads and process them again."""
+    failed_copies = sorted(
+        failed
+        for exc_dir in BASE_DIR.rglob("03_Exceptions")
+        if exc_dir.is_dir()
+        for failed in exc_dir.glob("FAILED_*")
+        if failed.is_file()
+    )
+    if not failed_copies:
+        print("No failed bill files to retry.")
+        return 0
+
+    remaining = 0
+    for failed_copy in failed_copies:
+        original_name = failed_copy.name.removeprefix("FAILED_")
+        raw_dir = failed_copy.parent.parent / "01_Raw_Uploads"
+        raw_file = raw_dir / original_name
+        if raw_file.exists():
+            print(f"  -> [ERROR] Cannot retry {original_name}: a raw upload with that name already exists")
+            remaining += 1
+            continue
+
+        raw_dir.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(failed_copy), str(raw_file))
+        process_single_file(raw_file)
+        if failed_copy.exists():
+            remaining += 1
+
+    print(f"Retry complete: {len(failed_copies) - remaining} succeeded, {remaining} still failed")
+    return remaining
+
+
+def main(argv: list[str] | None = None) -> int:
     setup_logging()
+    args = list(sys.argv[1:] if argv is None else argv)
+    if "--retry-failed" in args:
+        return 1 if retry_failed_files() else 0
+
     get_ai_client()  # fail fast if GEMINI_API_KEY is missing
     BASE_DIR.mkdir(parents=True, exist_ok=True)
     sweep_existing_backlog()
@@ -354,7 +611,8 @@ def main() -> None:
     except KeyboardInterrupt:
         observer.stop()
     observer.join()
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
