@@ -20,10 +20,12 @@ dependencies = [
     "pillow>=10.3.0",
     "watchdog>=4.0.0",
     "phase-dev (>=2.1.2,<3.0.0)",
+    "pyside6 (>=6.8,<7.0)",
 ]
 
 [project.scripts]
 gst = "gst_auto.cli:main"
+gst-gui = "gst_auto.gui:main"
 
 [tool.poetry]
 packages = [{ include = "gst_auto", from = "src" }]

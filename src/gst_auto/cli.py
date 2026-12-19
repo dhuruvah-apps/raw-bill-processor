@@ -11,6 +11,7 @@ COMMANDS: dict[str, tuple[str, str]] = {
     "bill-review": ("gst_auto.pipeline.bill_review", "Queue and review processed bills for operator approval"),
     "tally-export": ("gst_auto.pipeline.tally_export", "Export canonical bills as Tally Prime voucher XML"),
     "intake-status": ("gst_auto.pipeline.intake_status", "Show which clients have uploaded files for a period"),
+    "gui": ("gst_auto.gui", "Open the raw bill processing desktop GUI"),
 }
 
 

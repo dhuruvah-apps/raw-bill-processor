@@ -92,3 +92,24 @@ def test_approved_bill_hashes_only_includes_approved(workspace: Workspace) -> No
     ]).to_csv(processed / "bill_approval_queue.csv", index=False)
 
     assert bill_review.approved_bill_hashes(processed) == {"approved"}
+
+
+def test_pending_rows_and_decide_bill_are_programmatic(workspace: Workspace) -> None:
+    workspace.bind(bill_review)
+    workspace.write_master()
+    processed = workspace.period_dir() / "02_Processed"
+    _canonical_csv(processed)
+    bill_review.queue_processed_bills("11-2026")
+
+    rows = bill_review.pending_bill_rows("11-2026")
+
+    assert len(rows) == 1
+    assert rows[0]["client_code"] == "C999"
+    assert rows[0]["invoice_no"] == "INV-1"
+    assert bill_review.decide_bill(
+        "11-2026",
+        "abc",
+        "APPROVED",
+        "GUI Operator",
+    )
+    assert bill_review.pending_bill_rows("11-2026") == []

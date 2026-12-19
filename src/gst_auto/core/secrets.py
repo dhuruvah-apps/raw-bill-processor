@@ -37,14 +37,25 @@ def _read_env_file(path: Path) -> dict[str, str]:
 
 
 def load_phase_secrets(env_file: Path = ENV_FILE) -> set[str]:
-    """Load local .env values, then fetch required secrets from Phase."""
+    """Load local .env values, using Phase only for missing required secrets."""
     local_values = _read_env_file(env_file)
     for key, value in local_values.items():
-        os.environ.setdefault(key, value)
+        os.environ[key] = value
+
+    loaded = {
+        key
+        for key in REQUIRED_PHASE_KEYS
+        if os.environ.get(key, "").strip()
+    }
+    if loaded == REQUIRED_PHASE_KEYS:
+        return loaded
 
     phase_token = os.environ.get("PHASE_TOKEN", "").strip()
     if not phase_token:
-        return set()
+        missing = REQUIRED_PHASE_KEYS - loaded
+        raise RuntimeError(
+            f"Missing required secrets in .env or environment: {', '.join(sorted(missing))}"
+        )
 
     phase = Phase(init=False, pss=phase_token, host=PHASE_HOST)
     options = GetAllSecretsOptions(
@@ -53,9 +64,8 @@ def load_phase_secrets(env_file: Path = ENV_FILE) -> set[str]:
         secret_path="/",
     )
     secrets = phase.get_all_secrets(options)
-    loaded: set[str] = set()
     for secret in secrets:
-        if secret.key in REQUIRED_PHASE_KEYS:
+        if secret.key in REQUIRED_PHASE_KEYS - loaded:
             os.environ[secret.key] = secret.value
             loaded.add(secret.key)
 

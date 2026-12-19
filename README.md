@@ -38,6 +38,7 @@ GST_Automation/
 │   ├── pipeline/
 │   │   ├── intake.py                      # gst intake           — live watcher + Gemini OCR + Excel/CSV/PDF router
 │   │   ├── bill_review.py                 # gst bill-review      — queue and approve/reject processed bills
+│   │   ├── gui.py                         # gst gui / gst-gui    — desktop operator application
 │   │   ├── tally_export.py / tally_xml.py # gst tally-export     — Tally Prime voucher XML from canonical bills
 │   │   ├── intake_status.py               # gst intake-status    — upload status & pending_reminders CSV
 ├── tests/                                 # pytest suite (poetry run pytest)
@@ -69,6 +70,7 @@ poetry run gst --help       # list commands
 poetry run gst intake --retry-failed  # retry files quarantined after bill-processing failures
 poetry run gst tally-export 11-2026  # export canonical bills as Tally Prime voucher XML
 poetry run gst bill-review 11-2026 --queue  # queue and review processed bills
+poetry run gst gui                       # open the desktop GUI
 poetry run pytest           # run tests
 poetry run mypy             # strict type check (src + tests)
 poetry run ruff check src tests   # lint (annotations, import order, modern syntax)
@@ -80,8 +82,9 @@ Copy `.env.example` to `.env` and set `PHASE_TOKEN` to a Personal Access Token o
 from [console.phase.dev](https://console.phase.dev). Keep `PHASE_APP_NAME=RawBillProcessor` and
 `PHASE_ENV_NAME=Development`.
 
-The app loads `GEMINI_API_KEY` and `GMAIL_APP_PASSWORD` from Phase at startup. The local `.env` only needs
-the bootstrap Phase token and non-secret settings such as `GMAIL_SENDER`.
+The app uses `GEMINI_API_KEY` and `GMAIL_APP_PASSWORD` from the local `.env` first. Phase is contacted only
+when either required secret is missing from `.env`/the environment. The local `.env` can therefore contain
+all application secrets without requiring Phase access.
 
 ### Raw bill processing and Tally export
 
@@ -89,6 +92,10 @@ The intake stage accepts camera/scanner images, PDF scans and spreadsheet upload
 line items and fields from handwritten or printed bills, while deterministic enrichment fills state codes
 from GSTINs, HSN/SAC from item descriptions, and GST tax splits from bill totals or printed tax rates.
 Unavailable values remain blank instead of being invented.
+
+The desktop GUI uses the same processing, review and Tally export backend as the CLI. It provides a
+bill-image preview, extracted values, item-level GST rates, approve/reject controls and Tally export.
+The PowerShell menu remains available as a separate interface.
 
 Run `poetry run gst tally-export 11-2026` after intake to create one Tally Prime voucher-import XML per
 client in `02_Processed`. The XML uses the client legal name as the current Tally company and assumes the

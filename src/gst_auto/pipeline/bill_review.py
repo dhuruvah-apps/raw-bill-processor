@@ -5,7 +5,7 @@ import csv
 import json
 import sys
 from datetime import datetime
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 import pandas as pd
 
@@ -43,6 +43,53 @@ def approved_bill_hashes(processed_dir: Path) -> set[str]:
     if "approval_status" not in df.columns or "record_hash" not in df.columns:
         return set()
     return set(df.loc[df["approval_status"] == "APPROVED", "record_hash"])
+
+
+def pending_bill_rows(period: str = DEFAULT_PERIOD) -> list[dict[str, str]]:
+    """Return pending queue rows with client context for GUI/other callers."""
+    rows: list[dict[str, str]] = []
+    for code, gstin, period_dir in _client_periods(period):
+        path = queue_path(period_dir / "02_Processed")
+        if not path.exists():
+            continue
+        queue = pd.read_csv(path, dtype=str, keep_default_na=False)
+        pending = queue[queue["approval_status"] == "PENDING"]
+        for _, row in pending.iterrows():
+            item = cast("dict[str, str]", {column: str(value) for column, value in row.items()})
+            item["client_code"] = code
+            item["client_gstin"] = gstin
+            item["period_dir"] = str(period_dir)
+            rows.append(item)
+    return rows
+
+
+def decide_bill(
+    period: str,
+    record_hash: str,
+    status: str,
+    operator: str,
+    rejection_reason: str = "",
+) -> bool:
+    """Record an operator approval/rejection for one queued bill."""
+    if status not in {"APPROVED", "REJECTED"}:
+        raise ValueError("status must be APPROVED or REJECTED")
+
+    for _, _, period_dir in _client_periods(period):
+        path = queue_path(period_dir / "02_Processed")
+        if not path.exists():
+            continue
+        queue = pd.read_csv(path, dtype=str, keep_default_na=False)
+        matches = queue["record_hash"] == record_hash
+        if not matches.any():
+            continue
+
+        queue.loc[matches, "approval_status"] = status
+        queue.loc[matches, "operator"] = operator
+        queue.loc[matches, "decided_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        queue.loc[matches, "rejection_reason"] = rejection_reason if status == "REJECTED" else ""
+        queue.to_csv(path, index=False)
+        return True
+    return False
 
 
 def _client_periods(period: str) -> list[tuple[str, str, Path]]:

@@ -30,7 +30,7 @@ def test_help_only_lists_raw_bill_and_tally_commands(
 ) -> None:
     assert cli.main(["--help"]) == 0
     out = capsys.readouterr().out
-    assert set(cli.COMMANDS) == {"intake", "bill-review", "tally-export", "intake-status"}
+    assert set(cli.COMMANDS) == {"intake", "bill-review", "tally-export", "intake-status", "gui"}
     assert "gstr1" not in out
     assert "setup-clients" not in out
 
