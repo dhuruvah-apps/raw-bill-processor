@@ -74,6 +74,15 @@ poetry run mypy             # strict type check (src + tests)
 poetry run ruff check src tests   # lint (annotations, import order, modern syntax)
 ```
 
+### Phase secret setup
+
+Copy `.env.example` to `.env` and set `PHASE_TOKEN` to a Personal Access Token or Service Account Token
+from [console.phase.dev](https://console.phase.dev). Keep `PHASE_APP_NAME=RawBillProcessor` and
+`PHASE_ENV_NAME=Development`.
+
+The app loads `GEMINI_API_KEY` and `GMAIL_APP_PASSWORD` from Phase at startup. The local `.env` only needs
+the bootstrap Phase token and non-secret settings such as `GMAIL_SENDER`.
+
 ### Raw bill processing and Tally export
 
 The intake stage accepts camera/scanner images, PDF scans and spreadsheet uploads. Gemini extracts invoice

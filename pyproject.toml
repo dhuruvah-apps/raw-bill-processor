@@ -19,6 +19,7 @@ dependencies = [
     "pymupdf>=1.24.0",
     "pillow>=10.3.0",
     "watchdog>=4.0.0",
+    "phase-dev (>=2.1.2,<3.0.0)",
 ]
 
 [project.scripts]

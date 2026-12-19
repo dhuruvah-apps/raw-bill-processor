@@ -3,6 +3,7 @@ import importlib
 import sys
 
 from gst_auto import __version__
+from gst_auto.core.secrets import load_phase_secrets
 
 # command -> (module with a main() function, one-line description)
 COMMANDS: dict[str, tuple[str, str]] = {
@@ -36,6 +37,8 @@ def main(argv: list[str] | None = None) -> int:
         print_help()
         return 2
 
+    if command == "intake":
+        load_phase_secrets()
     module = importlib.import_module(COMMANDS[command][0])
     sys.argv = [command, *rest]  # modules read sys.argv; argv[0] also names the log folder
     result = module.main()

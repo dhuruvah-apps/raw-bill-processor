@@ -1,3 +1,6 @@
+import importlib
+from types import SimpleNamespace
+
 import pytest
 
 from gst_auto import cli
@@ -30,3 +33,18 @@ def test_help_only_lists_raw_bill_and_tally_commands(
     assert set(cli.COMMANDS) == {"intake", "bill-review", "tally-export", "intake-status"}
     assert "gstr1" not in out
     assert "setup-clients" not in out
+
+
+def test_command_loads_phase_secrets_before_import(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[str] = []
+    monkeypatch.setattr(cli, "load_phase_secrets", lambda: calls.append("phase"))
+    monkeypatch.setattr(
+        importlib,
+        "import_module",
+        lambda _: SimpleNamespace(main=lambda: 0),
+    )
+
+    assert cli.main(["intake", "--retry-failed"]) == 0
+    assert calls == ["phase"]
