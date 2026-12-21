@@ -2,6 +2,7 @@
 name = "gst-auto"
 version = "0.1.0"
 description = "GST client folder provisioning, invoice intake and GSTR-1/2B/3B automation"
+authors = [{ name = "Dhuruvah Apps" }]
 readme = "README.md"
 requires-python = ">=3.11,<3.14"
 classifiers = [
@@ -36,6 +37,7 @@ mypy = ">=1.19"
 ruff = ">=0.14"
 pandas-stubs = ">=2.2"
 types-openpyxl = ">=3.1"
+pyinstaller = ">=6.0,<7.0"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

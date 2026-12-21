@@ -7,3 +7,7 @@ GST_Clients/
 logs/
 reports/
 .env
+dist/
+build/
+packaging/DhuruvahApps.ico
+packaging/dhuruvah_apps_logo.png

@@ -71,6 +71,7 @@ poetry run gst intake --retry-failed  # retry files quarantined after bill-proce
 poetry run gst tally-export 11-2026  # export canonical bills as Tally Prime voucher XML
 poetry run gst bill-review 11-2026 --queue  # queue and review processed bills
 poetry run gst gui                       # open the desktop GUI
+.\scripts\build_gui.ps1                  # build dist\RawBillProcessor.exe
 poetry run pytest           # run tests
 poetry run mypy             # strict type check (src + tests)
 poetry run ruff check src tests   # lint (annotations, import order, modern syntax)
@@ -95,7 +96,53 @@ Unavailable values remain blank instead of being invented.
 
 The desktop GUI uses the same processing, review and Tally export backend as the CLI. It provides a
 bill-image preview, extracted values, item-level GST rates, approve/reject controls and Tally export.
-The PowerShell menu remains available as a separate interface.
+The GUI language selector supports English and Tamil. Set `GST_AUTO_LANGUAGE=ta` in `.env` to start in
+Tamil, or switch languages from the GUI. The PowerShell menu remains available as a separate interface.
+
+### Standalone Windows executable
+
+Raw Bill Processor is created by **Dhuruvah Apps**.
+
+Run `.\scripts\build_gui.ps1` on a Windows machine with Poetry and .NET SDK 8 installed. The script
+creates `dist\RawBillProcessor.exe`, `dist\RawBillProcessor-0.1.0.msi`, and a release ZIP.
+
+For a customer machine, use the MSI installer. It installs per-user into LocalAppData and adds a Start
+Menu shortcut. The installer does not require administrator privileges.
+
+The MSI installer opens a configuration dialog at the end of installation. Enter:
+
+1. Gemini API Key.
+2. Gmail sender address.
+3. Gmail App Password.
+4. Optional partner alert emails.
+5. English or Tamil.
+
+The installer writes `.env` in the installation folder. It does not read secrets from the Phase wallet.
+Create `data\client_master.csv` in the installation folder before running Raw Bill Processor.
+
+The EXE uses the folder containing the EXE as its workspace unless `GST_AUTO_HOME` is set.
+
+For professional delivery, obtain a Windows Code Signing certificate, install it in the current user's
+certificate store, and set `CODE_SIGN_CERT_THUMBPRINT` before running the build script. Set
+`CODE_SIGN_TIMESTAMP_URL` to a trusted timestamp server such as a CA-provided URL. The build script
+will sign the EXE, regenerate its SHA-256 hash and create `dist\RawBillProcessor-0.1.0.zip`.
+
+An unsigned EXE can still be blocked by SmartScreen or antivirus products. A valid EV certificate
+usually provides the strongest reputation; standard OV certificates may require download/reputation
+history. Submit the signed EXE to Microsoft Defender/SmartScreen reputation services when available.
+
+For a free local test certificate, run:
+
+```powershell
+$env:CREATE_SELF_SIGNED_CERT = "1"
+$env:CODE_SIGN_PFX_PASSWORD = "AStrongPassword"
+.\scripts\build_gui.ps1
+```
+
+The build creates `dist\DhuruvahApps-CodeSigning.pfx`, signs the EXE and MSI, and exports the
+certificate to the current user's certificate store. Other Windows machines will not trust this
+certificate until the exported certificate is installed in their Trusted Root Certification Authorities
+store. A self-signed certificate does not provide public SmartScreen reputation.
 
 Run `poetry run gst tally-export 11-2026` after intake to create one Tally Prime voucher-import XML per
 client in `02_Processed`. The XML uses the client legal name as the current Tally company and assumes the

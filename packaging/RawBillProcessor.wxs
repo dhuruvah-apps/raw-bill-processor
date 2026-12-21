@@ -1,0 +1,124 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
+  <Package
+    Name="Raw Bill Processor"
+    Manufacturer="Dhuruvah Apps"
+    Version="0.1.0"
+    UpgradeCode="{852D1775-6459-4A87-AF25-71A307519AF2}"
+    Scope="perUser"
+    InstallerVersion="500"
+    Compressed="yes">
+
+    <SummaryInformation
+      Description="Raw bill processing, operator approval and Tally export"
+      Manufacturer="Dhuruvah Apps" />
+
+    <MajorUpgrade
+      DowngradeErrorMessage="A newer version of Raw Bill Processor is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <Icon Id="DhuruvahAppsIcon" SourceFile="DhuruvahApps.ico" />
+    <Property Id="ARPPRODUCTICON" Value="DhuruvahAppsIcon" />
+
+    <Property Id="WIXUI_INSTALLDIR" Value="INSTALLFOLDER" />
+    <ui:WixUI Id="WixUI_InstallDir" />
+
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="INSTALLFOLDER" Name="Raw Bill Processor">
+        <Component Id="MainExecutable" Guid="{27BE2C98-B6C8-4B1B-B43D-CE1CB0B73D57}">
+          <File
+            Id="RawBillProcessorExe"
+            Source="RawBillProcessor.exe"
+            KeyPath="no" />
+          <RegistryValue
+            Root="HKCU"
+            Key="Software\Dhuruvah Apps\Raw Bill Processor"
+            Name="MainExecutable"
+            Value="1"
+            Type="integer"
+            KeyPath="yes" />
+          <RemoveFolder
+            Id="RemoveInstallFolder"
+            On="uninstall"
+            Directory="INSTALLFOLDER" />
+          <Shortcut
+            Id="StartMenuShortcut"
+            Directory="ProgramMenuFolder"
+            Name="Raw Bill Processor"
+            Target="[#RawBillProcessorExe]"
+            WorkingDirectory="INSTALLFOLDER"
+            Advertise="no" />
+        </Component>
+
+        <Component Id="EnvExample" Guid="{E4E19114-2EE6-4B2C-B57F-9978A661B75C}">
+          <File
+            Id="EnvExample"
+            Source=".env.example"
+            Name=".env.example"
+            KeyPath="no" />
+          <RegistryValue
+            Root="HKCU"
+            Key="Software\Dhuruvah Apps\Raw Bill Processor"
+            Name="EnvExample"
+            Value="1"
+            Type="integer"
+            KeyPath="yes" />
+        </Component>
+
+        <Component Id="ConfigureScript" Guid="{9CD879AD-2F5D-4497-8EEC-EF2114F4690C}">
+          <File
+            Id="ConfigureScript"
+            Source="configure.ps1"
+            Name="configure.ps1"
+            KeyPath="no" />
+          <RegistryValue
+            Root="HKCU"
+            Key="Software\Dhuruvah Apps\Raw Bill Processor"
+            Name="ConfigureScript"
+            Value="1"
+            Type="integer"
+            KeyPath="yes" />
+        </Component>
+
+        <Directory Id="DATAFOLDER" Name="data">
+          <Component Id="DataFolder" Guid="{26FB770C-84F1-4FBC-80B9-5BC203C4A998}">
+            <CreateFolder />
+            <RegistryValue
+              Root="HKCU"
+              Key="Software\Dhuruvah Apps\Raw Bill Processor"
+              Name="DataFolder"
+              Value="1"
+              Type="integer"
+              KeyPath="yes" />
+            <RemoveFolder
+              Id="RemoveDataFolder"
+              On="uninstall"
+              Directory="DATAFOLDER" />
+          </Component>
+        </Directory>
+      </Directory>
+    </StandardDirectory>
+
+    <Feature
+      Id="MainFeature"
+      Title="Raw Bill Processor"
+      Description="Desktop GUI, raw bill processing and Tally export"
+      Level="1">
+      <ComponentRef Id="MainExecutable" />
+      <ComponentRef Id="EnvExample" />
+      <ComponentRef Id="ConfigureScript" />
+      <ComponentRef Id="DataFolder" />
+    </Feature>
+
+    <CustomAction
+      Id="ConfigureSecrets"
+      Directory="INSTALLFOLDER"
+      ExeCommand='powershell.exe -NoProfile -ExecutionPolicy Bypass -File "[INSTALLFOLDER]configure.ps1"'
+      Execute="immediate"
+      Return="check" />
+
+    <InstallExecuteSequence>
+      <Custom Action="ConfigureSecrets" After="InstallFinalize" />
+    </InstallExecuteSequence>
+  </Package>
+</Wix>
