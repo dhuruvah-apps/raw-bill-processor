@@ -127,3 +127,46 @@ def test_load_phase_secrets_reports_missing_phase_key(
 
     with pytest.raises(RuntimeError, match="GMAIL_APP_PASSWORD"):
         secrets.load_phase_secrets(env_file)
+
+
+def test_load_secrets_if_available_reports_missing_without_raising(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for key in ("PHASE_TOKEN", "GEMINI_API_KEY", "GMAIL_APP_PASSWORD"):
+        monkeypatch.delenv(key, raising=False)
+
+    missing = secrets.load_secrets_if_available(tmp_path / ".env")
+
+    assert missing == ["GEMINI_API_KEY", "GMAIL_APP_PASSWORD"]
+
+
+def test_save_settings_updates_env_keeping_other_lines(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for key in ("GEMINI_API_KEY", "GMAIL_APP_PASSWORD", "GMAIL_SENDER"):
+        monkeypatch.setenv(key, "")  # registers restore on teardown; save_settings writes os.environ directly
+    env_file = tmp_path / ".env"
+    env_file.write_text(
+        "# settings\n# GEMINI_API_KEY=\nPHASE_TOKEN=keep-me\nGMAIL_SENDER=old@example.com\n",
+        encoding="utf-8",
+    )
+
+    secrets.save_settings(
+        {"GEMINI_API_KEY": "g-key", "GMAIL_SENDER": "new@example.com", "GMAIL_APP_PASSWORD": "pw"},
+        env_file,
+    )
+
+    assert env_file.read_text(encoding="utf-8").splitlines() == [
+        "# settings",
+        "GEMINI_API_KEY=g-key",
+        "PHASE_TOKEN=keep-me",
+        "GMAIL_SENDER=new@example.com",
+        "GMAIL_APP_PASSWORD=pw",
+    ]
+    assert os.environ["GEMINI_API_KEY"] == "g-key"
+    assert secrets.missing_required_secrets() == []
+    monkeypatch.delenv("GEMINI_API_KEY")
+    monkeypatch.delenv("GMAIL_APP_PASSWORD")
+    monkeypatch.delenv("GMAIL_SENDER")

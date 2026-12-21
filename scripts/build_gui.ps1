@@ -10,6 +10,19 @@ if ($env:CREATE_SELF_SIGNED_CERT -eq "1") {
 $Root = Split-Path -Parent $PSScriptRoot
 Set-Location -Path $Root
 
+# pyproject.toml is the single source of truth for the release version.
+$VersionMatch = Select-String -LiteralPath (Join-Path $Root "pyproject.toml") -Pattern '^version\s*=\s*"(\d+\.\d+\.\d+)"' | Select-Object -First 1
+if (-not $VersionMatch) {
+    throw "Could not read the version (x.y.z) from pyproject.toml."
+}
+$Version = $VersionMatch.Matches[0].Groups[1].Value
+$VersionTuple = ($Version -split "\.") -join ", "
+$VersionInfoPath = Join-Path $Root "packaging\version_info.txt"
+$VersionInfo = Get-Content -LiteralPath $VersionInfoPath -Raw
+$VersionInfo = $VersionInfo -replace '(filevers|prodvers)=\([^)]*\)', "`$1=($VersionTuple, 0)"
+$VersionInfo = $VersionInfo -replace '("(?:File|Product)Version", ")[^"]*"', "`${1}$Version`""
+[System.IO.File]::WriteAllText($VersionInfoPath, $VersionInfo, [System.Text.UTF8Encoding]::new($false))
+
 function Resolve-Wix {
     $WixCommand = Get-Command wix.exe -ErrorAction SilentlyContinue
     if ($WixCommand) {
@@ -24,9 +37,12 @@ function Resolve-Wix {
     if (-not (Get-Command dotnet.exe -ErrorAction SilentlyContinue)) {
         throw "The .NET SDK is required to build the installer. Install .NET SDK 8."
     }
-    dotnet tool install --global wix --version 5.0.2
+    dotnet tool install --global wix --version 5.0.2 | Out-Host
     if ($LASTEXITCODE -ne 0) {
         throw "Unable to install the WiX Toolset."
+    }
+    if (-not (Test-Path $ToolPath)) {
+        throw "WiX was installed but wix.exe was not found at $ToolPath."
     }
     return $ToolPath
 }
@@ -68,7 +84,12 @@ if (-not (Test-Path $ExePath)) {
 }
 
 Copy-Item -LiteralPath (Join-Path $Root ".env.example") -Destination (Join-Path $Root "dist\.env.example") -Force
-Copy-Item -LiteralPath (Join-Path $Root "packaging\configure.ps1") -Destination (Join-Path $Root "dist\configure.ps1") -Force
+
+$LicenseLines = Get-Content -LiteralPath (Join-Path $Root "LICENSE") | ForEach-Object {
+    $_.Replace("\", "\\").Replace("{", "\{").Replace("}", "\}")
+}
+$LicenseRtf = "{\rtf1\ansi\deff0{\fonttbl{\f0\fmodern Consolas;}}\f0\fs18`r`n" + ($LicenseLines -join "\par`r`n") + "\par}"
+[System.IO.File]::WriteAllText((Join-Path $Root "dist\License.rtf"), $LicenseRtf, [System.Text.Encoding]::ASCII)
 $Hash = Get-FileHash -LiteralPath $ExePath -Algorithm SHA256
 $HashRows = @("$($Hash.Hash)  RawBillProcessor.exe")
 
@@ -116,8 +137,8 @@ if ($LASTEXITCODE -ne 0) {
     throw "Unable to install the WiX UI extension."
 }
 
-$InstallerPath = Join-Path $Root "dist\RawBillProcessor-0.1.0.msi"
-& $WixExe build "-arch" "x64" "-ext" "WixToolset.UI.wixext" "-b" (Join-Path $Root "dist") `
+$InstallerPath = Join-Path $Root "dist\RawBillProcessor-$Version.msi"
+& $WixExe build "-arch" "x64" "-ext" "WixToolset.UI.wixext" "-d" "Version=$Version" "-b" (Join-Path $Root "dist") `
     "-b" (Join-Path $Root "packaging") `
     "-out" $InstallerPath (Join-Path $Root "packaging\RawBillProcessor.wxs")
 if ($LASTEXITCODE -ne 0) {
@@ -144,13 +165,13 @@ if ($SelfSignedCert -or $env:CODE_SIGN_CERT_THUMBPRINT) {
 }
 
 $InstallerHash = Get-FileHash -LiteralPath $InstallerPath -Algorithm SHA256
-$HashRows += "$($InstallerHash.Hash)  RawBillProcessor-0.1.0.msi"
+$HashRows += "$($InstallerHash.Hash)  RawBillProcessor-$Version.msi"
 $HashRows | Set-Content -LiteralPath (Join-Path $Root "dist\SHA256SUMS.txt") -Encoding ASCII
 
-$ReleaseZip = Join-Path $Root "dist\RawBillProcessor-0.1.0.zip"
+$ReleaseZip = Join-Path $Root "dist\RawBillProcessor-$Version.zip"
 Compress-Archive -LiteralPath $ExePath, $InstallerPath, (Join-Path $Root "dist\.env.example"), (Join-Path $Root "dist\SHA256SUMS.txt") `
     -DestinationPath $ReleaseZip -Force
 Write-Host "`n[OK] Built $ExePath" -ForegroundColor Green
 Write-Host "[OK] Built installer: $InstallerPath" -ForegroundColor Green
 Write-Host "[OK] Release ZIP: $ReleaseZip" -ForegroundColor Green
-Write-Host "Install RawBillProcessor-0.1.0.msi. The installer will ask for Gemini, Gmail and language settings."
+Write-Host "Install RawBillProcessor-$Version.msi. On first launch, enter the Gemini and Gmail settings from Settings > Application Settings."

@@ -104,28 +104,36 @@ Tamil, or switch languages from the GUI. The PowerShell menu remains available a
 Raw Bill Processor is created by **Dhuruvah Apps**.
 
 Run `.\scripts\build_gui.ps1` on a Windows machine with Poetry and .NET SDK 8 installed. The script
-creates `dist\RawBillProcessor.exe`, `dist\RawBillProcessor-0.1.0.msi`, and a release ZIP.
+creates `dist\RawBillProcessor.exe`, `dist\RawBillProcessor-<version>.msi`, and a release ZIP.
+
+To release a new version, run `.\scripts\bump_version.ps1 patch` (or `minor` / `major`) first. It follows
+semantic versioning, updates `pyproject.toml` and `src\gst_auto\__init__.py`, and the build script then
+derives the installer, EXE and file-name versions from `pyproject.toml`. Installed copies only upgrade to a
+higher version, so always bump before building a release.
 
 For a customer machine, use the MSI installer. It installs per-user into LocalAppData and adds a Start
 Menu shortcut. The installer does not require administrator privileges.
 
-The MSI installer opens a configuration dialog at the end of installation. Enter:
+The app starts even when nothing is configured. A banner asks for the missing settings and the
+processing actions stay disabled until they are entered. Open **Settings > Application Settings...** at any
+time to enter or change:
 
-1. Gemini API Key.
-2. Gmail sender address.
-3. Gmail App Password.
+1. Gemini API Key (required).
+2. Gmail App Password (required).
+3. Gmail sender address.
 4. Optional partner alert emails.
 5. English or Tamil.
 
-The installer writes `.env` in the installation folder. It does not read secrets from the Phase wallet.
-Create `data\client_master.csv` in the installation folder before running Raw Bill Processor.
+Settings are saved to `.env` in the installation folder. On startup the app creates any missing workspace
+folders and starter files (`data\client_master.csv`, `data\vendor_master.csv`, `.env`, `LICENSE.txt`);
+existing files are never overwritten. Add your clients to `data\client_master.csv`.
 
 The EXE uses the folder containing the EXE as its workspace unless `GST_AUTO_HOME` is set.
 
 For professional delivery, obtain a Windows Code Signing certificate, install it in the current user's
 certificate store, and set `CODE_SIGN_CERT_THUMBPRINT` before running the build script. Set
 `CODE_SIGN_TIMESTAMP_URL` to a trusted timestamp server such as a CA-provided URL. The build script
-will sign the EXE, regenerate its SHA-256 hash and create `dist\RawBillProcessor-0.1.0.zip`.
+will sign the EXE, regenerate its SHA-256 hash and create `dist\RawBillProcessor-<version>.zip`.
 
 An unsigned EXE can still be blocked by SmartScreen or antivirus products. A valid EV certificate
 usually provides the strongest reputation; standard OV certificates may require download/reputation

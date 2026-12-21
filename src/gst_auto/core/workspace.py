@@ -4,9 +4,20 @@ The workspace is the GST_AUTO_HOME environment variable if set, otherwise the cu
 so the tool works the same from a source checkout or an installed package.
 """
 import os
+import sys
 from pathlib import Path
 
-WORKSPACE = Path(os.environ.get("GST_AUTO_HOME") or Path.cwd()).resolve()
+
+def _default_workspace() -> Path:
+    if os.environ.get("GST_AUTO_HOME"):
+        return Path(os.environ["GST_AUTO_HOME"])
+    # An installed (PyInstaller) app keeps its data beside the exe, wherever it was launched from.
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).parent
+    return Path.cwd()
+
+
+WORKSPACE = _default_workspace().resolve()
 
 CLIENTS_DIR = WORKSPACE / "GST_Clients"
 DATA_DIR = WORKSPACE / "data"

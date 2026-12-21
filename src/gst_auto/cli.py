@@ -3,6 +3,7 @@ import importlib
 import sys
 
 from gst_auto import __version__
+from gst_auto.core.bootstrap import ensure_workspace_files
 from gst_auto.core.secrets import load_phase_secrets
 
 # command -> (module with a main() function, one-line description)
@@ -38,6 +39,7 @@ def main(argv: list[str] | None = None) -> int:
         print_help()
         return 2
 
+    ensure_workspace_files()
     if command == "intake":
         load_phase_secrets()
     module = importlib.import_module(COMMANDS[command][0])

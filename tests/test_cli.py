@@ -39,6 +39,7 @@ def test_command_loads_phase_secrets_before_import(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     calls: list[str] = []
+    monkeypatch.setattr(cli, "ensure_workspace_files", list)
     monkeypatch.setattr(cli, "load_phase_secrets", lambda: calls.append("phase"))
     monkeypatch.setattr(
         importlib,

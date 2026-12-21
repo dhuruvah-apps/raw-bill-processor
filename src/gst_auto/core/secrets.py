@@ -74,3 +74,38 @@ def load_phase_secrets(env_file: Path = ENV_FILE) -> set[str]:
         names = ", ".join(sorted(missing))
         raise RuntimeError(f"Phase did not return required secrets: {names}")
     return loaded
+
+
+def missing_required_secrets() -> list[str]:
+    """Names of required settings that are not set in the current environment."""
+    return sorted(key for key in REQUIRED_PHASE_KEYS if not os.environ.get(key, "").strip())
+
+
+def load_secrets_if_available(env_file: Path = ENV_FILE) -> list[str]:
+    """Like load_phase_secrets, but never raises: returns the required settings still missing."""
+    try:
+        load_phase_secrets(env_file)
+    except Exception as exc:  # startup must succeed with nothing configured
+        print(f"[Settings] {exc}")
+    return missing_required_secrets()
+
+
+def save_settings(values: dict[str, str], env_file: Path = ENV_FILE) -> None:
+    """Write settings into the .env file (keeping every other line) and apply them to this process."""
+    for key, value in values.items():
+        if "\n" in value or "\r" in value:
+            raise ValueError(f"{key} must be a single line.")
+
+    lines = env_file.read_text(encoding="utf-8").splitlines() if env_file.exists() else []
+    remaining = dict(values)
+    for index, line in enumerate(lines):
+        # Matches both an active "KEY=value" line and a commented "# KEY=" placeholder.
+        key = line.strip().lstrip("#").strip().split("=", 1)[0].strip()
+        if "=" in line and key in remaining:
+            lines[index] = f"{key}={remaining.pop(key)}"
+    lines.extend(f"{key}={value}" for key, value in remaining.items())
+    env_file.parent.mkdir(parents=True, exist_ok=True)
+    env_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    for key, value in values.items():
+        os.environ[key] = value

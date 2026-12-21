@@ -1,0 +1,441 @@
+"""Main window: queue, review, approve and export bills."""
+from __future__ import annotations
+
+import os
+from typing import TYPE_CHECKING, cast
+
+from PySide6.QtCore import Qt, QThreadPool, Slot
+from PySide6.QtWidgets import (
+    QComboBox,
+    QDialog,
+    QFormLayout,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QMainWindow,
+    QMessageBox,
+    QPlainTextEdit,
+    QPushButton,
+    QScrollArea,
+    QSplitter,
+    QStatusBar,
+    QTableWidget,
+    QTableWidgetItem,
+    QTextEdit,
+    QVBoxLayout,
+    QWidget,
+)
+
+from gst_auto.core.secrets import missing_required_secrets, save_settings
+from gst_auto.core.workspace import WORKSPACE
+from gst_auto.pipeline import bill_review, intake, tally_export
+from gst_auto.ui.formatting import (
+    ROW_FIELDS,
+    TABLE_COLUMN_KEYS,
+    format_items,
+    render_preview,
+    source_file_path,
+)
+from gst_auto.ui.settings_dialog import SettingsDialog
+from gst_auto.ui.translations import data_text, text
+from gst_auto.ui.workers import Worker
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+    from pathlib import Path
+
+
+class MainWindow(QMainWindow):
+    def __init__(self) -> None:
+        super().__init__()
+        self.pool = QThreadPool.globalInstance()
+        self.rows: list[dict[str, str]] = []
+        self._finished_callback: Callable[[object], None] | None = None
+        self._busy = False
+        self.missing_settings = missing_required_secrets()
+        self.language = "en"
+        self._build_ui()
+
+    def _build_ui(self) -> None:
+        self.setWindowTitle(text("window_title", self.language))
+        self.resize(1260, 760)
+
+        central = QWidget()
+        self.setCentralWidget(central)
+        main_layout = QVBoxLayout(central)
+
+        self.file_menu = self.menuBar().addMenu("")
+        self.settings_menu = self.menuBar().addMenu("")
+        self.help_menu = self.menuBar().addMenu("")
+        self.exit_action = self.file_menu.addAction("")
+        self.exit_action.triggered.connect(self.close)
+        self.settings_action = self.settings_menu.addAction("")
+        self.settings_action.triggered.connect(self._open_settings)
+        self.license_action = self.help_menu.addAction("")
+        self.license_action.triggered.connect(self._show_license)
+
+        self.setup_banner = QFrame()
+        self.setup_banner.setStyleSheet(
+            "QFrame { background: #fff4ce; border: 1px solid #e0b000; border-radius: 4px; }"
+            " QLabel { border: none; color: #5c4400; }"
+        )
+        banner_layout = QHBoxLayout(self.setup_banner)
+        self.setup_banner_label = QLabel()
+        self.setup_banner_label.setWordWrap(True)
+        banner_layout.addWidget(self.setup_banner_label, 1)
+        self.setup_banner_button = QPushButton()
+        self.setup_banner_button.clicked.connect(self._open_settings)
+        banner_layout.addWidget(self.setup_banner_button)
+        main_layout.addWidget(self.setup_banner)
+
+        controls = QHBoxLayout()
+        self.period_label = QLabel()
+        controls.addWidget(self.period_label)
+        self.period_input = QLineEdit("11-2026")
+        self.period_input.setMaximumWidth(130)
+        controls.addWidget(self.period_input)
+        self.operator_label = QLabel()
+        controls.addWidget(self.operator_label)
+        self.operator_input = QLineEdit()
+        self.operator_input.setMaximumWidth(180)
+        controls.addWidget(self.operator_input)
+        controls.addStretch()
+
+        self.language_label = QLabel()
+        controls.addWidget(self.language_label)
+        self.language_combo = QComboBox()
+        self.language_combo.addItem("English", "en")
+        self.language_combo.addItem("தமிழ்", "ta")
+        configured_language = os.environ.get("GST_AUTO_LANGUAGE", "en").strip().lower()
+        self.language = configured_language if configured_language in {"en", "ta"} else "en"
+        self.language_combo.setCurrentIndex(0 if self.language == "en" else 1)
+        self.language_combo.currentIndexChanged.connect(self._change_language)
+        controls.addWidget(self.language_combo)
+
+        self.process_button = QPushButton()
+        self.retry_button = QPushButton()
+        self.refresh_button = QPushButton()
+        self.export_button = QPushButton()
+        for button in [
+            self.process_button,
+            self.retry_button,
+            self.refresh_button,
+            self.export_button,
+        ]:
+            controls.addWidget(button)
+        main_layout.addLayout(controls)
+
+        splitter = QSplitter(Qt.Orientation.Horizontal)
+        self.table = QTableWidget(0, len(TABLE_COLUMN_KEYS))
+        self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.table.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
+        self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self.table.horizontalHeader().setStretchLastSection(True)
+        self.table.currentCellChanged.connect(self._show_selected)
+        splitter.addWidget(self.table)
+
+        detail_widget = QWidget()
+        detail_layout = QVBoxLayout(detail_widget)
+        self.details = QTextEdit()
+        self.details.setReadOnly(True)
+        detail_layout.addWidget(self.details)
+
+        self.preview_label = QLabel()
+        self.preview_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.preview_label.setMinimumSize(420, 320)
+        preview_scroll = QScrollArea()
+        preview_scroll.setWidgetResizable(True)
+        preview_scroll.setWidget(self.preview_label)
+        detail_layout.addWidget(preview_scroll)
+
+        decision_layout = QFormLayout()
+        self.rejection_reason = QLineEdit()
+        self.rejection_label = QLabel()
+        decision_layout.addRow(self.rejection_label, self.rejection_reason)
+        detail_layout.addLayout(decision_layout)
+
+        decision_buttons = QHBoxLayout()
+        self.approve_button = QPushButton()
+        self.reject_button = QPushButton()
+        decision_buttons.addWidget(self.approve_button)
+        decision_buttons.addWidget(self.reject_button)
+        detail_layout.addLayout(decision_buttons)
+        splitter.addWidget(detail_widget)
+        splitter.setSizes([760, 500])
+        main_layout.addWidget(splitter)
+
+        self.status_bar = QStatusBar()
+        self.setStatusBar(self.status_bar)
+        self._apply_language()
+
+        self.process_button.clicked.connect(self._process_bills)
+        self.retry_button.clicked.connect(self._retry_bills)
+        self.refresh_button.clicked.connect(self._queue_and_refresh)
+        self.export_button.clicked.connect(self._export_tally)
+        self.approve_button.clicked.connect(lambda: self._decide("APPROVED"))
+        self.reject_button.clicked.connect(lambda: self._decide("REJECTED"))
+
+    def _change_language(self, index: int) -> None:
+        language = self.language_combo.itemData(index)
+        if isinstance(language, str):
+            self.language = language
+            self._apply_language()
+
+    def _apply_language(self) -> None:
+        self.setWindowTitle(text("window_title", self.language))
+        self.file_menu.setTitle(text("file_menu", self.language))
+        self.settings_menu.setTitle(text("settings_menu", self.language))
+        self.help_menu.setTitle(text("help_menu", self.language))
+        self.exit_action.setText(text("exit", self.language))
+        self.settings_action.setText(text("settings_action", self.language))
+        self.license_action.setText(text("license_action", self.language))
+        self.setup_banner_button.setText(text("banner_button", self.language))
+        self.period_label.setText(text("period", self.language))
+        self.operator_label.setText(text("operator", self.language))
+        self.language_label.setText(text("language", self.language))
+        self.process_button.setText(text("process", self.language))
+        self.retry_button.setText(text("retry", self.language))
+        self.refresh_button.setText(text("refresh", self.language))
+        self.export_button.setText(text("export", self.language))
+        self.rejection_label.setText(text("rejection_reason", self.language))
+        self.approve_button.setText(text("approve", self.language))
+        self.reject_button.setText(text("reject", self.language))
+        self.table.setHorizontalHeaderLabels(
+            [text(key, self.language) for key in TABLE_COLUMN_KEYS]
+        )
+        if self.table.currentRow() >= 0:
+            self._show_selected(self.table.currentRow())
+        elif not self.rows:
+            self.preview_label.setText(text("preview_prompt", self.language))
+        self._refresh_actions()
+        self.status_bar.showMessage(text("ready", self.language))
+
+    def _period(self) -> str:
+        return self.period_input.text().strip() or bill_review.DEFAULT_PERIOD
+
+    def _operator(self) -> str:
+        return self.operator_input.text().strip() or text("operator", self.language).lower()
+
+    def _set_busy(self, busy: bool) -> None:
+        self._busy = busy
+        self._refresh_actions()
+
+    def _refresh_actions(self) -> None:
+        """Enable actions only when idle and every required setting is configured."""
+        enabled = not self._busy and not self.missing_settings
+        self.setup_banner.setVisible(bool(self.missing_settings))
+        if self.missing_settings:
+            names = ", ".join(text(f"{key.lower()}_name", self.language) for key in self.missing_settings)
+            self.setup_banner_label.setText(text("banner_missing", self.language, missing=names))
+        for button in [
+            self.process_button,
+            self.retry_button,
+            self.refresh_button,
+            self.export_button,
+            self.approve_button,
+            self.reject_button,
+        ]:
+            button.setEnabled(enabled)
+
+    def _open_settings(self) -> None:
+        dialog = SettingsDialog(self.language, self)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        values = dialog.values()
+        try:
+            save_settings(values)
+        except (OSError, ValueError) as exc:
+            QMessageBox.critical(self, text("settings_error", self.language), str(exc))
+            return
+        self.missing_settings = missing_required_secrets()
+        index = self.language_combo.findData(values["GST_AUTO_LANGUAGE"])
+        if index >= 0 and index != self.language_combo.currentIndex():
+            self.language_combo.setCurrentIndex(index)  # triggers _apply_language
+        self._refresh_actions()
+        self.status_bar.showMessage(text("settings_saved", self.language))
+
+    def _show_license(self) -> None:
+        license_file = WORKSPACE / "LICENSE.txt"
+        if not license_file.is_file():
+            QMessageBox.warning(
+                self, text("license_title", self.language), text("license_missing", self.language)
+            )
+            return
+        dialog = QDialog(self)
+        dialog.setWindowTitle(text("license_title", self.language))
+        dialog.resize(760, 560)
+        layout = QVBoxLayout(dialog)
+        viewer = QPlainTextEdit(license_file.read_text(encoding="utf-8"))
+        viewer.setReadOnly(True)
+        layout.addWidget(viewer)
+        dialog.exec()
+
+    def _run_worker(
+        self,
+        message: str,
+        function: Callable[..., object],
+        callback: Callable[[object], None],
+        *args: object,
+    ) -> None:
+        self._set_busy(True)
+        self.status_bar.showMessage(message)
+        worker = Worker(function, *args)
+        self._finished_callback = callback
+        worker.signals.finished.connect(self._worker_finished)
+        worker.signals.error.connect(self._worker_error)
+        self.pool.start(worker)
+
+    @Slot(object)
+    def _worker_finished(self, result: object) -> None:
+        callback = self._finished_callback
+        self._finished_callback = None
+        if callback is not None:
+            callback(result)
+
+    @Slot(str)
+    def _worker_error(self, message: str) -> None:
+        self._set_busy(False)
+        self.status_bar.showMessage(text("error", self.language))
+        QMessageBox.critical(self, text("error_title", self.language), message)
+
+    def _process_bills(self) -> None:
+        def process() -> list[dict[str, str]]:
+            intake.sweep_existing_backlog()
+            bill_review.queue_processed_bills(self._period())
+            return bill_review.pending_bill_rows(self._period())
+
+        self._run_worker(text("processing", self.language), process, self._show_rows)
+
+    def _retry_bills(self) -> None:
+        def retry() -> list[dict[str, str]]:
+            intake.retry_failed_files()
+            bill_review.queue_processed_bills(self._period())
+            return bill_review.pending_bill_rows(self._period())
+
+        self._run_worker(text("retrying", self.language), retry, self._show_rows)
+
+    def _queue_and_refresh(self) -> None:
+        def queue() -> list[dict[str, str]]:
+            bill_review.queue_processed_bills(self._period())
+            return bill_review.pending_bill_rows(self._period())
+
+        self._run_worker(text("queueing", self.language), queue, self._show_rows)
+
+    def _export_tally(self) -> None:
+        def export() -> list[Path]:
+            return tally_export.export_tally_xml(self._period())
+
+        def complete(paths: object) -> None:
+            output_paths = cast("list[Path]", paths)
+            self._set_busy(False)
+            count = len(output_paths)
+            self.status_bar.showMessage(text("exported", self.language, count=count))
+            QMessageBox.information(
+                self,
+                text("export_title", self.language),
+                text("export_success", self.language, count=count) if count else text("export_empty", self.language),
+            )
+
+        self._run_worker(text("exporting", self.language), export, complete)
+
+    def _decide(self, status: str) -> None:
+        row = self._selected_row()
+        if row is None:
+            QMessageBox.warning(self, text("no_bill_title", self.language), text("no_bill", self.language))
+            return
+        reason = self.rejection_reason.text().strip()
+        if status == "REJECTED" and not reason:
+            QMessageBox.warning(
+                self,
+                text("reason_title", self.language),
+                text("reason_required", self.language),
+            )
+            return
+
+        def decide() -> list[dict[str, str]]:
+            changed = bill_review.decide_bill(
+                self._period(),
+                row["record_hash"],
+                status,
+                self._operator(),
+                reason,
+            )
+            if not changed:
+                raise RuntimeError(text("queued_not_found", self.language))
+            return bill_review.pending_bill_rows(self._period())
+
+        message_key = "approved_bill" if status == "APPROVED" else "rejected_bill"
+        self._run_worker(text(message_key, self.language), decide, self._show_rows)
+
+    def _show_rows(self, result: object) -> None:
+        self._set_busy(False)
+        self.rows = cast("list[dict[str, str]]", result)
+        self.table.setRowCount(0)
+        for row_data in self.rows:
+            row_index = self.table.rowCount()
+            self.table.insertRow(row_index)
+            for column, field in enumerate(ROW_FIELDS):
+                item = QTableWidgetItem(data_text(field, row_data.get(field, ""), self.language))
+                item.setData(Qt.ItemDataRole.UserRole, row_data)
+                self.table.setItem(row_index, column, item)
+        self.table.resizeColumnsToContents()
+        self.status_bar.showMessage(text("pending_count", self.language, count=len(self.rows)))
+        if self.rows:
+            self.table.selectRow(0)
+        else:
+            self.details.clear()
+            self.preview_label.clear()
+            self.preview_label.setText(text("no_pending", self.language))
+
+    def _selected_row(self) -> dict[str, str] | None:
+        row_index = self.table.currentRow()
+        if row_index < 0:
+            return None
+        item = self.table.item(row_index, 0)
+        if item is None:
+            return None
+        return cast("dict[str, str]", item.data(Qt.ItemDataRole.UserRole))
+
+    def _show_selected(self, row_index: int, *_: object) -> None:
+        if row_index < 0:
+            return
+        item = self.table.item(row_index, 0)
+        if item is None:
+            return
+        row = cast("dict[str, str]", item.data(Qt.ItemDataRole.UserRole))
+        lines = [
+            f"{text('client', self.language)}: {row.get('client_code', '')} / {row.get('client_gstin', '')}",
+            f"{text('invoice', self.language)}: {row.get('invoice_no', '')}",
+            f"{text('date', self.language)}: {row.get('invoice_date', '')}",
+            f"{text('direction', self.language)}: "
+            f"{data_text('supply_direction', row.get('supply_direction', ''), self.language)}",
+            f"{text('party', self.language)}: {row.get('counterparty_name', '')}",
+            f"{text('party_gstin', self.language)}: {row.get('counterparty_gstin', '')}",
+            f"{text('state', self.language)}: {row.get('pos_state_code', '')}",
+            f"{text('hsn_sac', self.language)}: {row.get('hsn_sac', '')}",
+            f"{text('taxable', self.language)}: {row.get('taxable_value', '')}",
+            f"{text('cgst', self.language)}: {row.get('cgst', '')}",
+            f"{text('sgst', self.language)}: {row.get('sgst', '')}",
+            f"{text('igst', self.language)}: {row.get('igst', '')}",
+            f"{text('cess', self.language)}: {row.get('cess', '')}",
+            f"{text('grand_total', self.language)}: {row.get('grand_total', '')}",
+            "",
+            text("items", self.language),
+            format_items(row.get("items_json", ""), self.language),
+        ]
+        self.details.setPlainText("\n".join(lines))
+
+        path = source_file_path(row.get("period_dir", ""), row.get("source_file", ""))
+        preview = render_preview(path)
+        if preview is None:
+            self.preview_label.clear()
+            self.preview_label.setText(text("preview_unavailable", self.language, path=path))
+        else:
+            self.preview_label.setPixmap(
+                preview.scaled(
+                    self.preview_label.size(),
+                    Qt.AspectRatioMode.KeepAspectRatio,
+                    Qt.TransformationMode.SmoothTransformation,
+                )
+            )

@@ -2,7 +2,7 @@
 # Build with: poetry run pyinstaller --clean --noconfirm packaging/RawBillProcessor.spec
 block_cipher = None
 
-datas: list[tuple[str, str]] = []
+datas: list[tuple[str, str]] = [("../LICENSE", ".")]
 binaries: list[tuple[str, str]] = []
 hiddenimports: list[str] = []
 
