@@ -1,6 +1,6 @@
 [project]
 name = "gst-auto"
-version = "0.2.0"
+version = "0.3.0"
 description = "GST client folder provisioning, invoice intake and GSTR-1/2B/3B automation"
 authors = [{ name = "Dhuruvah Apps" }]
 readme = "README.md"
@@ -27,6 +27,7 @@ dependencies = [
 [project.scripts]
 gst = "gst_auto.cli:main"
 gst-gui = "gst_auto.gui:main"
+bump-version = "gst_auto.devtools.bump_version:main"
 
 [tool.poetry]
 packages = [{ include = "gst_auto", from = "src" }]
