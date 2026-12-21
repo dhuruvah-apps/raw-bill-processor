@@ -16,12 +16,6 @@ if (-not $VersionMatch) {
     throw "Could not read the version (x.y.z) from pyproject.toml."
 }
 $Version = $VersionMatch.Matches[0].Groups[1].Value
-$VersionTuple = ($Version -split "\.") -join ", "
-$VersionInfoPath = Join-Path $Root "packaging\version_info.txt"
-$VersionInfo = Get-Content -LiteralPath $VersionInfoPath -Raw
-$VersionInfo = $VersionInfo -replace '(filevers|prodvers)=\([^)]*\)', "`$1=($VersionTuple, 0)"
-$VersionInfo = $VersionInfo -replace '("(?:File|Product)Version", ")[^"]*"', "`${1}$Version`""
-[System.IO.File]::WriteAllText($VersionInfoPath, $VersionInfo, [System.Text.UTF8Encoding]::new($false))
 
 function Resolve-Wix {
     $WixCommand = Get-Command wix.exe -ErrorAction SilentlyContinue

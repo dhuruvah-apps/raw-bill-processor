@@ -103,12 +103,13 @@ Tamil, or switch languages from the GUI. The PowerShell menu remains available a
 
 Raw Bill Processor is created by **Dhuruvah Apps**.
 
-Run `.\scripts\build_gui.ps1` on a Windows machine with Poetry and .NET SDK 8 installed. The script
+Run `poetry run build-app` (or `.\scripts\build_gui.ps1`) on a Windows machine with Poetry and .NET SDK 8 installed. The script
 creates `dist\RawBillProcessor.exe`, `dist\RawBillProcessor-<version>.msi`, and a release ZIP.
 
 To release a new version, run `poetry run bump-version patch` (or `minor` / `major`) first. It follows
-semantic versioning, updates `pyproject.toml` and `src\gst_auto\__init__.py`, and the build script then
-derives the installer, EXE and file-name versions from `pyproject.toml`. Installed copies only upgrade to a
+semantic versioning, updates `pyproject.toml`, `src\gst_auto\__init__.py` and `packaging\version_info.txt`
+(the EXE file properties), and the build script derives the installer and file-name versions from
+`pyproject.toml`. Installed copies only upgrade to a
 higher version, so always bump before building a release.
 
 For a customer machine, use the MSI installer. It installs per-user into LocalAppData and adds a Start
