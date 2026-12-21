@@ -1,7 +1,8 @@
 """Bump the semantic version: `poetry run bump-version patch|minor|major`.
 
 Updates pyproject.toml (through Poetry), gst_auto/__init__.py and packaging/version_info.txt (the EXE
-file properties, including the copyright year). scripts/build_gui.ps1 derives the installer and
+file properties, including the copyright year) and regenerates CHANGELOG.md with git-cliff from the
+conventional commits since the last tag. scripts/build_gui.ps1 derives the installer and
 file-name versions from pyproject.toml.
 """
 import argparse
@@ -13,6 +14,7 @@ from pathlib import Path
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 INIT_FILE = Path(__file__).resolve().parents[1] / "__init__.py"
 VERSION_INFO_FILE = PROJECT_ROOT / "packaging" / "version_info.txt"
+CHANGELOG_FILE = PROJECT_ROOT / "CHANGELOG.md"
 PLAIN_VERSION = re.compile(r"^\d+\.\d+\.\d+$")
 
 
@@ -62,7 +64,26 @@ def main(argv: list[str] | None = None) -> int:
         newline="",
     )
     print(f"[OK] Version {previous} -> {new_version}")
+    _regenerate_changelog(new_version)
     return 0
+
+
+def _regenerate_changelog(version: str) -> None:
+    """Rebuild CHANGELOG.md from the conventional commits, filing unreleased ones under the new version."""
+    try:
+        result = subprocess.run(
+            ["git-cliff", "--tag", f"v{version}", "--output", str(CHANGELOG_FILE)],
+            cwd=PROJECT_ROOT,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except FileNotFoundError:
+        print("[WARN] git-cliff is not installed; CHANGELOG.md was not updated (run `poetry install`).")
+        return
+    if result.returncode != 0:
+        raise SystemExit(f"git-cliff failed:\n{result.stderr or result.stdout}")
+    print(f"[OK] Updated {CHANGELOG_FILE.name} from commits since the last tag")
 
 
 if __name__ == "__main__":

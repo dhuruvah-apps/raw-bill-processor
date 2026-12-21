@@ -106,11 +106,19 @@ Raw Bill Processor is created by **Dhuruvah Apps**.
 Run `poetry run build-app` (or `.\scripts\build_gui.ps1`) on a Windows machine with Poetry and .NET SDK 8 installed. The script
 creates `dist\RawBillProcessor.exe`, `dist\RawBillProcessor-<version>.msi`, and a release ZIP.
 
-To release a new version, run `poetry run bump-version patch` (or `minor` / `major`) first. It follows
-semantic versioning, updates `pyproject.toml`, `src\gst_auto\__init__.py` and `packaging\version_info.txt`
-(the EXE file properties), and the build script derives the installer and file-name versions from
-`pyproject.toml`. Installed copies only upgrade to a
-higher version, so always bump before building a release.
+To release a new version:
+
+1. Commit your work with [Conventional Commits](https://www.conventionalcommits.org/) messages
+   (`feat:` new feature, `fix:` bug fix, `refactor:`, `docs:`; `feat!:` or `BREAKING CHANGE:` for breaking
+   changes). `chore:`, `ci:`, `build:`, `style:` and `test:` commits are left out of the changelog.
+2. Run `poetry run bump-version patch` (or `minor` / `major`). It follows semantic versioning, updates
+   `pyproject.toml`, `src\gst_auto\__init__.py` and `packaging\version_info.txt` (the EXE file
+   properties), and regenerates `CHANGELOG.md` with git-cliff from the commits since the last tag. The
+   build script derives the installer and file-name versions from `pyproject.toml`.
+3. Commit the result (`chore(release): vX.Y.Z`) and tag it (`git tag vX.Y.Z`), then run the build. Installed
+   copies only upgrade to a higher version, so always bump before building a release.
+
+`CHANGELOG.md` is generated; do not edit it by hand. Preview it any time with `poetry run git-cliff`.
 
 For a customer machine, use the MSI installer. It installs per-user into LocalAppData and adds a Start
 Menu shortcut. The installer does not require administrator privileges.

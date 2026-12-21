@@ -40,6 +40,7 @@ ruff = ">=0.14"
 pandas-stubs = ">=2.2"
 types-openpyxl = ">=3.1"
 pyinstaller = ">=6.0,<7.0"
+git-cliff = "^2.14.2"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

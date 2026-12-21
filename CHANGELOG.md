@@ -1,0 +1,28 @@
+# Changelog
+
+All notable changes to Raw Bill Processor are documented here. This file is generated from commit messages
+by [git-cliff](https://git-cliff.org); do not edit it by hand.
+The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
+[Semantic Versioning](https://semver.org/).
+
+## [0.3.2] - 2026-12-21
+
+### Added
+
+- Update version to 0.3.2 and enhance versioning scripts
+- **versioning:** Bump version to 0.3.1 in pyproject.toml and __init__.py
+- **versioning:** Update versioning mechanism and scripts for semantic versioning
+- Add GUI components for raw bill processing and tally export
+
+## [0.1.0] - 2026-12-21
+
+### Added
+
+- Add language support and translation for Tamil in GUI
+- Add desktop GUI for raw bill processing and operator review
+- **secrets:** Implement Phase secrets loading and configuration
+- **tally-export:** Implement Tally Prime XML export functionality
+
+[0.3.2]: https://github.com/jaganathanb/raw-bill-processor/compare/v0.1.0...v0.3.2
+[0.1.0]: https://github.com/jaganathanb/raw-bill-processor/releases/tag/v0.1.0
+
