@@ -1,6 +1,6 @@
 [project]
 name = "gst-auto"
-version = "0.3.0"
+version = "0.3.1"
 description = "GST client folder provisioning, invoice intake and GSTR-1/2B/3B automation"
 authors = [{ name = "Dhuruvah Apps" }]
 readme = "README.md"

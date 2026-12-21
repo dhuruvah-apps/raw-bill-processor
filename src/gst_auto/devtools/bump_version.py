@@ -14,8 +14,8 @@ PLAIN_VERSION = re.compile(r"^\d+\.\d+\.\d+$")
 
 
 def _poetry(*args: str) -> str:
-    result = subprocess.run(  # noqa: S603
-        ["poetry", *args],  # noqa: S607
+    result = subprocess.run(
+        ["poetry", *args],
         cwd=PROJECT_ROOT,
         capture_output=True,
         text=True,
