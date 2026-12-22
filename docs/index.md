@@ -1,5 +1,7 @@
 # Raw Bill Processor
 
+![Dhuruvah Apps](assets/logo.svg){ .logo-hero }
+
 Raw Bill Processor, by **Dhuruvah Apps**, turns photographed, scanned and spreadsheet bills into reviewed,
 GST-ready records and exports them to Tally Prime.
 

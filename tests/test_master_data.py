@@ -147,3 +147,83 @@ def test_generated_template_has_the_columns_and_imports_as_empty(
     result = master_data.import_master(master_data.CLIENTS, template)
     assert (result.added, result.updated, result.skipped) == (0, 0, [])
     assert not (workspace.data / "client_master.csv").exists()
+
+
+def _client(**overrides: str) -> dict[str, str]:
+    return {**DEMO_CLIENT, **overrides}
+
+
+def test_save_record_adds_a_client_with_defaults(workspace: Workspace) -> None:
+    stored = master_data.save_record(
+        master_data.CLIENTS,
+        {"client_code": "c5", "legal_name": " Five Ltd ", "gstin": GSTIN_B.lower(), "filing_frequency": ""},
+    )
+
+    assert stored["client_code"] == "C5"
+    assert stored["filing_frequency"] == "Monthly"
+    assert [r["gstin"] for r in master_data.list_records(master_data.CLIENTS)] == [GSTIN_B]
+
+
+def test_save_record_rejects_duplicates_and_invalid_values(workspace: Workspace) -> None:
+    workspace.write_master(DEMO_CLIENT)
+
+    with pytest.raises(ValueError, match="already exists"):
+        master_data.save_record(master_data.CLIENTS, _client(client_code="C2"))
+    with pytest.raises(ValueError, match="already used by"):
+        master_data.save_record(master_data.CLIENTS, _client(gstin=GSTIN_B))
+    with pytest.raises(ValueError, match="invalid GSTIN"):
+        master_data.save_record(master_data.CLIENTS, _client(client_code="C2", gstin="123"))
+    assert len(master_data.list_records(master_data.CLIENTS)) == 1
+
+
+def test_edit_replaces_values_but_locks_gstin_and_client_code(workspace: Workspace) -> None:
+    master = workspace.write_master(DEMO_CLIENT)
+
+    master_data.save_record(
+        master_data.CLIENTS,
+        _client(legal_name="Renamed Ltd", client_email="", filing_frequency="Quarterly"),
+        original_key=DEMO_CLIENT["gstin"],
+    )
+
+    row = _read(master)[0]
+    assert (row["legal_name"], row["client_email"], row["filing_frequency"]) == ("Renamed Ltd", "", "Quarterly")
+    with pytest.raises(ValueError, match="gstin cannot be changed"):
+        master_data.save_record(master_data.CLIENTS, _client(gstin=GSTIN_B), original_key=DEMO_CLIENT["gstin"])
+    with pytest.raises(ValueError, match="client_code cannot be changed"):
+        master_data.save_record(
+            master_data.CLIENTS, _client(client_code="C1"), original_key=DEMO_CLIENT["gstin"]
+        )
+    with pytest.raises(ValueError, match="no longer exists"):
+        master_data.save_record(master_data.CLIENTS, _client(), original_key=GSTIN_B)
+
+
+def test_delete_record_removes_only_that_record_and_keeps_a_backup(workspace: Workspace) -> None:
+    other = _client(client_code="C2", gstin=GSTIN_B)
+    master = workspace.write_master(DEMO_CLIENT, other)
+
+    master_data.delete_record(master_data.CLIENTS, DEMO_CLIENT["gstin"].lower())
+
+    assert [row["client_code"] for row in _read(master)] == ["C2"]
+    backups = list((workspace.data / "backups").glob("client_master_*.csv"))
+    assert len(backups) == 1
+    assert len(_read(backups[0])) == 2
+    with pytest.raises(ValueError, match="no longer exists"):
+        master_data.delete_record(master_data.CLIENTS, DEMO_CLIENT["gstin"])
+
+
+def test_edit_keeps_extra_columns_in_the_file(workspace: Workspace) -> None:
+    master = workspace.data / "client_master.csv"
+    master.write_text(
+        "client_code,legal_name,gstin,filing_frequency,client_email,client_whatsapp,notes\n"
+        f"C999,Demo Ltd,{GSTIN_A},Monthly,,,keep me\n",
+        encoding="utf-8",
+    )
+
+    master_data.save_record(
+        master_data.CLIENTS,
+        {"client_code": "C999", "legal_name": "Demo Renamed", "gstin": GSTIN_A},
+        original_key=GSTIN_A,
+    )
+
+    row = _read(master)[0]
+    assert (row["legal_name"], row["notes"]) == ("Demo Renamed", "keep me")

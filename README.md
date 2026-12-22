@@ -147,6 +147,9 @@ existing files are never overwritten. Add your clients to `data\client_master.cs
 
 Use the **Master Data** menu instead of editing the CSV files by hand:
 
+- **Manage Clients... / Manage Vendors...** shows a searchable table with **Add**, **Edit** and **Delete**.
+  The GSTIN and client code are locked on existing records because they name the client's folders. Deleting
+  a client removes it from the master data only; its folders and bills stay on disk.
 - **Generate Clients Template... / Generate Vendors Template...** saves an empty Excel (`.xlsx`) or CSV file
   with the right columns. Hover over a column header in Excel for the expected format.
 - **Import Clients... / Import Vendors...** reads an Excel (`.xlsx`, `.xls`) or CSV file. Common header names

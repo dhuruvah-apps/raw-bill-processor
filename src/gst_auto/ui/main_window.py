@@ -38,6 +38,7 @@ from gst_auto.ui.formatting import (
     source_file_path,
 )
 from gst_auto.ui.master_data_actions import generate_template, import_master_data, open_data_folder
+from gst_auto.ui.master_data_manager import ManageDialog
 from gst_auto.ui.settings_dialog import SettingsDialog
 from gst_auto.ui.translations import data_text, text
 from gst_auto.ui.workers import Worker
@@ -72,6 +73,15 @@ class MainWindow(QMainWindow):
         self.help_menu = self.menuBar().addMenu("")
         self.exit_action = self.file_menu.addAction("")
         self.exit_action.triggered.connect(self.close)
+        self.manage_clients_action = self.master_menu.addAction("")
+        self.manage_clients_action.triggered.connect(
+            lambda: ManageDialog(master_data.CLIENTS, self.language, self).exec()
+        )
+        self.manage_vendors_action = self.master_menu.addAction("")
+        self.manage_vendors_action.triggered.connect(
+            lambda: ManageDialog(master_data.VENDORS, self.language, self).exec()
+        )
+        self.master_menu.addSeparator()
         self.import_clients_action = self.master_menu.addAction("")
         self.import_clients_action.triggered.connect(
             lambda: import_master_data(self, master_data.CLIENTS, self.language)
@@ -208,6 +218,8 @@ class MainWindow(QMainWindow):
         self.setWindowTitle(text("window_title", self.language))
         self.file_menu.setTitle(text("file_menu", self.language))
         self.master_menu.setTitle(text("master_menu", self.language))
+        self.manage_clients_action.setText(text("manage_clients", self.language))
+        self.manage_vendors_action.setText(text("manage_vendors", self.language))
         self.import_clients_action.setText(text("import_clients", self.language))
         self.import_vendors_action.setText(text("import_vendors", self.language))
         self.template_clients_action.setText(text("template_clients", self.language))

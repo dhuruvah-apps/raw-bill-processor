@@ -8,6 +8,8 @@ copyright: Copyright &copy; Dhuruvah Apps
 
 theme:
   name: material
+  logo: assets/logo.svg
+  favicon: assets/favicon.svg
   features:
     - navigation.sections
     - navigation.top
@@ -17,14 +19,21 @@ theme:
   palette:
     - media: "(prefers-color-scheme: light)"
       scheme: default
+      primary: white
+      accent: amber
       toggle:
         icon: material/brightness-7
         name: Switch to dark mode
     - media: "(prefers-color-scheme: dark)"
       scheme: slate
+      primary: black
+      accent: amber
       toggle:
         icon: material/brightness-4
         name: Switch to light mode
+
+extra_css:
+  - assets/extra.css
 
 nav:
   - Home: index.md
@@ -47,6 +56,7 @@ markdown_extensions:
   - pymdownx.snippets:
       base_path: ["."]
   - pymdownx.superfences
+  - attr_list
 
 plugins:
   - search

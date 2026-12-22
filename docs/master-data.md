@@ -4,11 +4,29 @@ Clients and vendors are managed from the **Master Data** menu instead of by edit
 
 | Menu item | What it does |
 | --- | --- |
+| Manage Clients... / Manage Vendors... | Browse, search, add, edit and delete records one at a time |
 | Import Clients... / Import Vendors... | Merge an Excel or CSV file into the master data |
 | Generate Clients Template... / Generate Vendors Template... | Save an empty, ready-to-fill `.xlsx` or `.csv` |
 | Open Data Folder | Open the `data` folder in Explorer |
 
 None of these need the Gemini or Gmail settings.
+
+## Managing records
+
+**Manage Clients...** and **Manage Vendors...** open a table of every record with a search box that
+filters across all columns.
+
+- **Add** opens a form. Required fields are marked `*`; hover or read the placeholder for the expected
+  format. The record is validated exactly like an imported row, and the form stays open with the reason if
+  something is wrong.
+- **Edit** (or double-click a row) changes the other fields. The **GSTIN** and, for clients, the **client
+  code** are greyed out because they name the client's folders and reports. To change either, delete the
+  record and add a new one.
+- **Delete** asks for confirmation and removes the record from the master data. For a client, its folders
+  and bills **stay on disk**; nothing is erased from your files.
+
+Every change saves straight away, and the previous file is copied to `data\backups` first. Adding a client
+also creates its folders.
 
 ## Fill-in templates
 

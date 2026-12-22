@@ -23,7 +23,7 @@ ENV_TEMPLATE = """\
 
 FALLBACK_LICENSE = """\
 Raw Bill Processor
-Copyright (c) Dhuruvah Apps
+Copyright ©️ Dhuruvah Apps 2026
 
 Licensed under the Apache License, Version 2.0 (the "License"); you may not use this
 software except in compliance with the License. You may obtain a copy of the License at

@@ -20,6 +20,10 @@ Treat docs as part of the feature:
   classes. Add a module to [`reference.md`](reference.md) with a `::: gst_auto.<module>` line.
 - The **Changelog** page is the generated `CHANGELOG.md`; never edit it by hand.
 
+The logo files in `docs\assets` (`logo.svg`, `favicon.svg`) are derived from `packaging\dhuruvah_apps_logo.svg`
+with the wordmark converted to outlines (Fira Code SemiBold, open licence), so they look the same without the
+font installed. `favicon.svg` is the "DA" mark alone.
+
 ## Publishing
 
 Every push to `main` that touches `docs\`, `mkdocs.yml`, `CHANGELOG.md` or `src\` runs the
@@ -31,5 +35,8 @@ Every push to `main` that touches `docs\`, `mkdocs.yml`, `CHANGELOG.md` or `src\
 1. In the GitHub repository, open **Settings > Pages** and set **Source** to **GitHub Actions**.
 2. At your DNS provider for `dhuruvah.in`, add a `CNAME` record: name `billprocessor`, value
    `jaganathanb.github.io`.
-3. In **Settings > Pages**, confirm the custom domain `billprocessor.dhuruvah.in` (it is also set by
-   `docs\CNAME`) and turn on **Enforce HTTPS** once the certificate is issued.
+3. In **Settings > Pages > Custom domain**, enter `billprocessor.dhuruvah.in` and save. When publishing
+   with GitHub Actions the `docs\CNAME` file is ignored, so this setting is what applies the domain. Turn on
+   **Enforce HTTPS** once the certificate is issued.
+4. If a deployment failed with `Not Found` before Pages was enabled, open the failed run under **Actions**
+   and choose **Re-run failed jobs**.

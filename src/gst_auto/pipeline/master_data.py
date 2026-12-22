@@ -273,14 +273,73 @@ def import_master(dataset: Dataset, source: Path) -> ImportResult:
             code_owner[code] = key
 
     if result.changed:
-        if target.exists():
-            result.backup = _backup(target)
-        fieldnames = list(dataset.columns) + [f for f in existing_fields if f not in dataset.columns]
-        with open(target, "w", newline="", encoding="utf-8") as handle:
-            writer = csv.DictWriter(handle, fieldnames=fieldnames, extrasaction="ignore", restval="")
-            writer.writeheader()
-            writer.writerows(existing)
+        result.backup = _save_all(dataset, existing_fields, existing)
     return result
+
+
+def _save_all(dataset: Dataset, existing_fields: list[str], rows: list[dict[str, str]]) -> Path | None:
+    """Back up the current master file (if any), then rewrite it with `rows`. Returns the backup path."""
+    target = dataset.path
+    backup = _backup(target) if target.exists() else None
+    fieldnames = list(dataset.columns) + [f for f in existing_fields if f not in dataset.columns]
+    with open(target, "w", newline="", encoding="utf-8") as handle:
+        writer = csv.DictWriter(handle, fieldnames=fieldnames, extrasaction="ignore", restval="")
+        writer.writeheader()
+        writer.writerows(rows)
+    return backup
+
+
+def list_records(dataset: Dataset) -> list[dict[str, str]]:
+    """All records in the master file, restricted to the dataset's columns."""
+    _, rows = _load_existing(dataset.path)
+    return [{column: row.get(column, "") for column in dataset.columns} for row in rows]
+
+
+def save_record(dataset: Dataset, record: dict[str, str], original_key: str | None = None) -> dict[str, str]:
+    """Add a record (original_key is None) or replace the record whose key is `original_key`.
+
+    The record is validated like an imported row. The key (GSTIN) and, for clients, the client code name
+    folders and reports, so they cannot be changed on an existing record: delete it and add a new one.
+    Returns the cleaned record that was stored.
+    """
+    cleaned = dataset.clean(record)
+    key = cleaned[dataset.key]
+    fields, rows = _load_existing(dataset.path)
+    by_key = {row.get(dataset.key, "").strip().upper(): row for row in rows if row.get(dataset.key)}
+    current = by_key.get(original_key) if original_key is not None else None
+    if original_key is not None and current is None:
+        raise ValueError(f"{original_key} no longer exists")
+
+    code = cleaned.get("client_code", "")
+    for other_key, other in by_key.items():
+        if code and other.get("client_code", "").upper() == code and other_key != (original_key or key):
+            raise ValueError(f"client_code {code} is already used by {other_key}")
+
+    if current is None:
+        if key in by_key:
+            raise ValueError(f"{key} already exists")
+        stored = {**dataset.defaults, **{k: v for k, v in cleaned.items() if v}}
+        rows.append(stored)
+    else:
+        if key != original_key:
+            raise ValueError(f"{dataset.key} cannot be changed. Delete the record and add a new one.")
+        if code and current.get("client_code", "").upper() != code:
+            raise ValueError("client_code cannot be changed. Delete the record and add a new one.")
+        stored = {**dataset.defaults, **{k: v for k, v in cleaned.items() if v}}
+        current.update({column: stored.get(column, "") for column in dataset.columns})
+        stored = current
+
+    _save_all(dataset, fields, rows)
+    return {column: stored.get(column, "") for column in dataset.columns}
+
+
+def delete_record(dataset: Dataset, key: str) -> None:
+    """Remove one record from the master file (a backup is kept). Client folders and bills are untouched."""
+    fields, rows = _load_existing(dataset.path)
+    remaining = [row for row in rows if row.get(dataset.key, "").strip().upper() != key.strip().upper()]
+    if len(remaining) == len(rows):
+        raise ValueError(f"{key} no longer exists")
+    _save_all(dataset, fields, remaining)
 
 
 def write_template(dataset: Dataset, destination: Path) -> Path:
