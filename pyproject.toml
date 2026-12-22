@@ -29,6 +29,8 @@ gst = "gst_auto.cli:main"
 gst-gui = "gst_auto.gui:main"
 bump-version = "gst_auto.devtools.bump_version:main"
 build-app = "gst_auto.devtools.build_app:main"
+docs-serve = "gst_auto.devtools.docs:serve"
+docs-build = "gst_auto.devtools.docs:build"
 
 [tool.poetry]
 packages = [{ include = "gst_auto", from = "src" }]
@@ -41,6 +43,11 @@ pandas-stubs = ">=2.2"
 types-openpyxl = ">=3.1"
 pyinstaller = ">=6.0,<7.0"
 git-cliff = "^2.14.2"
+
+
+[tool.poetry.group.docs.dependencies]
+mkdocs-material = "^9.8.3"
+mkdocstrings = {extras = ["python"], version = "^1.0.8"}
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

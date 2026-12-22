@@ -4,6 +4,12 @@ An end-to-end, local-first GST compliance pipeline built for an accounting pract
 
 ---
 
+**Documentation:** <https://billprocessor.dhuruvah.in> (user guide, release process, API reference and
+changelog). Preview it locally with `poetry install --with docs` then `poetry run docs-serve`. When you add
+or change a feature, update its page under `docs\` in the same commit.
+
+---
+
 ## 1. Directory & Script Inventory
 
 Place all files inside one root folder (`C:\GST_Automation\`):
@@ -136,6 +142,23 @@ time to enter or change:
 Settings are saved to `.env` in the installation folder. On startup the app creates any missing workspace
 folders and starter files (`data\client_master.csv`, `data\vendor_master.csv`, `.env`, `LICENSE.txt`);
 existing files are never overwritten. Add your clients to `data\client_master.csv`.
+
+### Master data (clients and vendors)
+
+Use the **Master Data** menu instead of editing the CSV files by hand:
+
+- **Generate Clients Template... / Generate Vendors Template...** saves an empty Excel (`.xlsx`) or CSV file
+  with the right columns. Hover over a column header in Excel for the expected format.
+- **Import Clients... / Import Vendors...** reads an Excel (`.xlsx`, `.xls`) or CSV file. Common header names
+  such as `GST No`, `Client Name` or `Mobile` are recognised. GSTINs, emails and filing frequency
+  (`Monthly` or `Quarterly`) are validated, and rows that fail are listed with the reason instead of being
+  imported.
+- Imports **merge** into `data\client_master.csv` / `data\vendor_master.csv`: new records are added, matching
+  GSTINs are updated with the non-blank values from the file, and nothing else is removed. The previous file
+  is saved to `data\backups` first. After a client import the client folders are created automatically.
+- **Open Data Folder** opens `data` in Explorer.
+
+Master data does not require the Gemini or Gmail settings, so you can set it up before configuring them.
 
 The EXE uses the folder containing the EXE as its workspace unless `GST_AUTO_HOME` is set.
 

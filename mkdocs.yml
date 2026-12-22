@@ -1,0 +1,60 @@
+site_name: Raw Bill Processor
+site_description: Raw bill processing, operator approval and Tally export by Dhuruvah Apps
+site_url: https://billprocessor.dhuruvah.in/
+repo_url: https://github.com/jaganathanb/raw-bill-processor
+repo_name: jaganathanb/raw-bill-processor
+edit_uri: edit/main/docs/
+copyright: Copyright &copy; Dhuruvah Apps
+
+theme:
+  name: material
+  features:
+    - navigation.sections
+    - navigation.top
+    - search.suggest
+    - content.code.copy
+    - content.action.edit
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      toggle:
+        icon: material/brightness-7
+        name: Switch to dark mode
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      toggle:
+        icon: material/brightness-4
+        name: Switch to light mode
+
+nav:
+  - Home: index.md
+  - User guide:
+      - Getting started: getting-started.md
+      - Settings: settings.md
+      - Master data: master-data.md
+      - Bill processing: bill-processing.md
+  - Developer guide:
+      - Releasing: releasing.md
+      - Documentation: contributing-docs.md
+      - API reference: reference.md
+  - Changelog: changelog.md
+
+markdown_extensions:
+  - admonition
+  - tables
+  - toc:
+      permalink: true
+  - pymdownx.snippets:
+      base_path: ["."]
+  - pymdownx.superfences
+
+plugins:
+  - search
+  - mkdocstrings:
+      handlers:
+        python:
+          paths: [src]
+          options:
+            show_source: false
+            show_root_heading: true
+            docstring_style: google

@@ -29,7 +29,7 @@ from PySide6.QtWidgets import (
 
 from gst_auto.core.secrets import missing_required_secrets, save_settings
 from gst_auto.core.workspace import WORKSPACE
-from gst_auto.pipeline import bill_review, intake, tally_export
+from gst_auto.pipeline import bill_review, intake, master_data, tally_export
 from gst_auto.ui.formatting import (
     ROW_FIELDS,
     TABLE_COLUMN_KEYS,
@@ -37,6 +37,7 @@ from gst_auto.ui.formatting import (
     render_preview,
     source_file_path,
 )
+from gst_auto.ui.master_data_actions import generate_template, import_master_data, open_data_folder
 from gst_auto.ui.settings_dialog import SettingsDialog
 from gst_auto.ui.translations import data_text, text
 from gst_auto.ui.workers import Worker
@@ -66,10 +67,31 @@ class MainWindow(QMainWindow):
         main_layout = QVBoxLayout(central)
 
         self.file_menu = self.menuBar().addMenu("")
+        self.master_menu = self.menuBar().addMenu("")
         self.settings_menu = self.menuBar().addMenu("")
         self.help_menu = self.menuBar().addMenu("")
         self.exit_action = self.file_menu.addAction("")
         self.exit_action.triggered.connect(self.close)
+        self.import_clients_action = self.master_menu.addAction("")
+        self.import_clients_action.triggered.connect(
+            lambda: import_master_data(self, master_data.CLIENTS, self.language)
+        )
+        self.import_vendors_action = self.master_menu.addAction("")
+        self.import_vendors_action.triggered.connect(
+            lambda: import_master_data(self, master_data.VENDORS, self.language)
+        )
+        self.master_menu.addSeparator()
+        self.template_clients_action = self.master_menu.addAction("")
+        self.template_clients_action.triggered.connect(
+            lambda: generate_template(self, master_data.CLIENTS, self.language)
+        )
+        self.template_vendors_action = self.master_menu.addAction("")
+        self.template_vendors_action.triggered.connect(
+            lambda: generate_template(self, master_data.VENDORS, self.language)
+        )
+        self.master_menu.addSeparator()
+        self.open_data_action = self.master_menu.addAction("")
+        self.open_data_action.triggered.connect(open_data_folder)
         self.settings_action = self.settings_menu.addAction("")
         self.settings_action.triggered.connect(self._open_settings)
         self.license_action = self.help_menu.addAction("")
@@ -185,6 +207,12 @@ class MainWindow(QMainWindow):
     def _apply_language(self) -> None:
         self.setWindowTitle(text("window_title", self.language))
         self.file_menu.setTitle(text("file_menu", self.language))
+        self.master_menu.setTitle(text("master_menu", self.language))
+        self.import_clients_action.setText(text("import_clients", self.language))
+        self.import_vendors_action.setText(text("import_vendors", self.language))
+        self.template_clients_action.setText(text("template_clients", self.language))
+        self.template_vendors_action.setText(text("template_vendors", self.language))
+        self.open_data_action.setText(text("open_data_folder", self.language))
         self.settings_menu.setTitle(text("settings_menu", self.language))
         self.help_menu.setTitle(text("help_menu", self.language))
         self.exit_action.setText(text("exit", self.language))

@@ -27,6 +27,8 @@ def test_actions_are_disabled_with_banner_until_settings_are_configured(
     assert "Gemini API Key" in window.setup_banner_label.text()
     assert not window.process_button.isEnabled()
     assert not window.export_button.isEnabled()
+    assert window.import_clients_action.isEnabled()  # master data does not need API keys
+    assert window.template_clients_action.isEnabled()
 
     monkeypatch.setenv("GEMINI_API_KEY", "key")
     window.missing_settings = missing_required_secrets()
