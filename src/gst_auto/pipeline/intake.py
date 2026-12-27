@@ -19,8 +19,10 @@ from watchdog.events import FileSystemEvent, FileSystemEventHandler
 from watchdog.observers import Observer
 
 from gst_auto.core.exceptions_util import clear_intake_failure, record_intake_failure, resolve_intake_exceptions
+from gst_auto.core.gstin import repair_gstin
 from gst_auto.core.log_config import setup_logging
 from gst_auto.core.workspace import CLIENTS_DIR
+from gst_auto.pipeline.bill_checks import client_match, review_notes
 from gst_auto.pipeline.image_prep import prepare_image
 from gst_auto.pipeline.invoice_pages import as_invoice_list, merge_pages
 
@@ -54,7 +56,8 @@ CANONICAL_COLUMNS = [
     "record_hash", "client_gstin", "return_period", "supply_direction",
     "voucher_type", "invoice_no", "invoice_date", "counterparty_gstin",
     "counterparty_name", "pos_state_code", "hsn_sac", "taxable_value",
-    "cgst", "sgst", "igst", "cess", "grand_total", "items_json", "source_file"
+    "cgst", "sgst", "igst", "cess", "grand_total", "items_json", "source_file",
+    "review_notes",
 ]
 
 HEADER_MAP = {
@@ -349,6 +352,10 @@ def validate_row(row: pd.Series[Any]) -> str:
     if cp_gstin and not GSTIN_REGEX.match(cp_gstin):
         reasons.append("INVALID_GSTIN_FORMAT")
 
+    wrong_client, _ = client_match(row)
+    if wrong_client:
+        reasons.append(wrong_client)
+
     calc_total = row["taxable_value"] + row["cgst"] + row["sgst"] + row["igst"] + row["cess"]
     if row["grand_total"] > 0 and abs(calc_total - row["grand_total"]) > 1.5:
         reasons.append(f"MATH_MISMATCH(calc={calc_total:.2f},doc={row['grand_total']:.2f})")
@@ -570,7 +577,9 @@ def process_single_file(file_path: Path) -> None:
 
         classified = df.apply(lambda r: classify_direction_and_counterparty(r, file_hint), axis=1)
         df["supply_direction"] = [c[0] for c in classified]
-        df["counterparty_gstin"] = [c[1] for c in classified]
+        repaired = [repair_gstin(str(c[1])) for c in classified]
+        df["counterparty_gstin"] = [gstin for gstin, _ in repaired]
+        gstin_notes = [note for _, note in repaired]
         df["counterparty_name"] = df.apply(
             lambda r: r["buyer_name"] if r["supply_direction"] == "SALES" and r["buyer_name"]
             else r["seller_name"] if r["supply_direction"] == "PURCHASE" and r["seller_name"]
@@ -584,6 +593,10 @@ def process_single_file(file_path: Path) -> None:
             axis=1,
         )
 
+        df["review_notes"] = [
+            review_notes(row, return_period, gstin_note)
+            for (_, row), gstin_note in zip(df.iterrows(), gstin_notes, strict=True)
+        ]
         df["exception_reason"] = df.apply(validate_row, axis=1)
         clean_df = df[df["exception_reason"] == ""][CANONICAL_COLUMNS]
         exc_df = df[df["exception_reason"] != ""][[*CANONICAL_COLUMNS, "exception_reason"]]

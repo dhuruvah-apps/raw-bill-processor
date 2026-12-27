@@ -728,3 +728,51 @@ def test_file_without_any_bill_is_quarantined_not_silently_archived(
 
     assert (period.exceptions / "FAILED_purchase_terms.pdf").exists()
     assert not (period.processed / "canonical_ready.csv").exists()
+
+
+# ---------- bill checks: GSTIN auto-fix, wrong client, review notes ----------
+def process_image_bill(period: Period, monkeypatch: pytest.MonkeyPatch, **overrides: object) -> None:
+    monkeypatch.setattr(
+        intake, "call_gemini_with_retry", lambda **_: {"invoices": [gemini_bill("C-1", **overrides)]}
+    )
+    path = period.raw / "purchase_scan.png"
+    path.write_bytes(b"fake image")
+    intake.process_single_file(path)
+
+
+def test_clean_bill_has_no_review_notes(period: Period, monkeypatch: pytest.MonkeyPatch) -> None:
+    process_image_bill(period, monkeypatch)
+
+    assert period.canonical()["review_notes"].tolist() == [""]
+
+
+def test_misread_supplier_gstin_is_fixed_before_hashing_and_flagged(
+    period: Period, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    process_image_bill(period, monkeypatch, seller_gstin="27AAPFUO939F1ZV")  # letter O for zero
+
+    row = period.canonical().iloc[0]
+    assert row["counterparty_gstin"] == VENDOR_GSTIN
+    assert row["record_hash"] == intake.make_hash(CLIENT_GSTIN, "PURCHASE", VENDOR_GSTIN, "C-1", "11-2026")
+    assert row["review_notes"].startswith("[FIXED]")
+    assert "27AAPFUO939F1ZV" in row["review_notes"]
+
+
+def test_bad_check_character_and_late_date_reach_review_with_notes(
+    period: Period, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    process_image_bill(period, monkeypatch, seller_gstin="27AAPFU0939F1ZX", invoice_date="2026-10-30")
+
+    row = period.canonical().iloc[0]  # queued for review, not hidden in exceptions
+    tags = [note.split("]")[0] for note in row["review_notes"].split(" | ")]
+    assert tags == ["[GSTIN", "[DATE"]
+    assert not (period.exceptions / "intake_exceptions.csv").exists()
+
+
+def test_bill_for_another_business_is_an_exception_not_a_review_item(
+    period: Period, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    process_image_bill(period, monkeypatch, seller_gstin=VENDOR_GSTIN, buyer_gstin=OTHER_VENDOR_GSTIN)
+
+    assert not (period.processed / "canonical_ready.csv").exists()
+    assert "WRONG_CLIENT" in period.exception_rows()["exception_reason"].iloc[0]

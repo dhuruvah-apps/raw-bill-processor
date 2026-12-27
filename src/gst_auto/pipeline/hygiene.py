@@ -8,6 +8,7 @@ from pathlib import Path
 import pandas as pd
 
 from gst_auto.core import data_paths, report_paths
+from gst_auto.core.gstin import VALID_GST_RATES, VALID_STATE_CODES, verify_gstin_checksum
 from gst_auto.core.log_config import setup_logging
 from gst_auto.core.workspace import CLIENTS_DIR
 
@@ -15,33 +16,6 @@ BASE_DIR = CLIENTS_DIR
 MASTER_CSV = data_paths.data_file("client_master.csv")
 FINANCIAL_YEAR = "2026-27"
 DEFAULT_PERIOD = "11-2026"
-
-MOD36_CHARS = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
-VALID_STATE_CODES = {
-    "01", "02", "03", "04", "05", "06", "07", "08", "09", "10",
-    "11", "12", "13", "14", "15", "16", "17", "18", "19", "20",
-    "21", "22", "23", "24", "25", "26", "27", "28", "29", "30",
-    "31", "32", "33", "34", "35", "36", "37", "38", "97", "99"
-}
-VALID_GST_RATES = [0.0, 0.25, 3.0, 5.0, 12.0, 18.0, 28.0, 40.0]
-
-def verify_gstin_checksum(gstin: str) -> bool:
-    gstin = gstin.strip().upper()
-    if len(gstin) != 15:
-        return False
-    if not re.match(r"^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$", gstin):
-        return False
-    total = 0
-    for idx in range(14):
-        ch = gstin[idx]
-        if ch not in MOD36_CHARS:
-            return False
-        val = MOD36_CHARS.index(ch)
-        factor = 2 if idx % 2 != 0 else 1
-        quotient, remainder = divmod(val * factor, 36)
-        total += quotient + remainder
-    check_val = (36 - (total % 36)) % 36
-    return MOD36_CHARS[check_val] == gstin[14]
 
 def period_end_date(period: str) -> date:
     month_str, year_str = period.split("-")

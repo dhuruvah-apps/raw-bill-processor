@@ -8,6 +8,7 @@ from PySide6.QtWidgets import QApplication, QMessageBox
 from gst_auto.core.secrets import missing_required_secrets
 from gst_auto.pipeline import master_data
 from gst_auto.ui import formatting, translations
+from gst_auto.ui.bill_edit_dialog import BillEditDialog
 from gst_auto.ui.main_window import MainWindow
 from gst_auto.ui.master_data_manager import ManageDialog, RecordDialog
 from tests.sample_clients import DEMO_CLIENT
@@ -74,6 +75,59 @@ def test_format_items_uses_tamil_labels() -> None:
 def test_source_file_path_uses_raw_archive(tmp_path: Path) -> None:
     path = formatting.source_file_path(tmp_path, "bill1.png")
     assert path == tmp_path / "02_Processed" / "raw_archive" / "bill1.png"
+
+
+def test_bills_with_review_notes_are_highlighted_and_explained(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow()
+    flagged = {"record_hash": "a", "invoice_no": "INV-1", "review_notes": "[DATE] late bill | [TOTALS] items differ"}
+    clean = {"record_hash": "b", "invoice_no": "INV-2", "review_notes": ""}
+
+    window._show_rows([flagged, clean])
+
+    flagged_item, clean_item = window.table.item(0, 0), window.table.item(1, 0)
+    assert flagged_item is not None
+    assert clean_item is not None
+    assert flagged_item.background().color().name() == "#fff4ce"
+    assert flagged_item.toolTip() == "[DATE] late bill\n[TOTALS] items differ"
+    assert clean_item.toolTip() == ""
+    window.table.selectRow(0)
+    assert window.details.toPlainText().startswith("REVIEW NOTES:\n[DATE] late bill\n[TOTALS] items differ")
+    window.table.selectRow(1)
+    assert "REVIEW NOTES" not in window.details.toPlainText()
+    window.close()
+    assert app is not None
+
+
+def test_edit_dialog_saves_the_values_and_stays_open_on_a_rejected_one(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    app = QApplication.instance() or QApplication([])
+    warnings: list[str] = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda _p, _t, message: warnings.append(message))
+    saved: list[dict[str, str]] = []
+
+    def save(changes: dict[str, str]) -> None:
+        if changes["counterparty_gstin"] == "BAD":
+            raise ValueError("The GSTIN must be 15 characters")
+        saved.append(changes)
+
+    row = {"counterparty_gstin": "27AAPFU0939F1ZX", "counterparty_name": "Vendor", "invoice_no": "INV-1",
+           "invoice_date": "2026-11-05", "review_notes": "[GSTIN] failed the check"}
+    dialog = BillEditDialog(row, "en", save)
+    assert dialog.inputs["counterparty_gstin"].text() == "27AAPFU0939F1ZX"
+
+    dialog.inputs["counterparty_gstin"].setText("BAD")
+    dialog.accept()
+    assert warnings == ["The GSTIN must be 15 characters"]
+    assert dialog.result() == 0  # still open for another try
+
+    dialog.inputs["counterparty_gstin"].setText(" 27AAPFU0939F1ZV ")
+    dialog.accept()
+    assert saved == [{"counterparty_gstin": "27AAPFU0939F1ZV", "counterparty_name": "Vendor",
+                      "invoice_no": "INV-1", "invoice_date": "2026-11-05"}]
+    assert dialog.result() == 1
+    assert app is not None
 
 
 def test_manage_dialog_lists_searches_and_edits_records(

@@ -7,6 +7,7 @@ from typing import Any
 import pandas as pd
 import pytest
 
+from gst_auto.core.gstin import verify_gstin_checksum
 from gst_auto.pipeline import hygiene
 from tests.sample_clients import Workspace
 
@@ -43,7 +44,7 @@ def hygiene_of(**overrides: str | float) -> str:
 # ---------- verify_gstin_checksum ----------
 @pytest.mark.parametrize("gstin", [CLIENT_GSTIN, VENDOR_GSTIN, " 27aapfu0939f1zv "])
 def test_checksum_accepts_valid_gstin(gstin: str) -> None:
-    assert hygiene.verify_gstin_checksum(gstin)
+    assert verify_gstin_checksum(gstin)
 
 
 @pytest.mark.parametrize("gstin", [
@@ -54,7 +55,7 @@ def test_checksum_accepts_valid_gstin(gstin: str) -> None:
     "",
 ])
 def test_checksum_rejects_invalid_gstin(gstin: str) -> None:
-    assert not hygiene.verify_gstin_checksum(gstin)
+    assert not verify_gstin_checksum(gstin)
 
 
 def test_period_end_date_handles_month_lengths() -> None:

@@ -92,6 +92,11 @@ def decide_bill(
     return False
 
 
+def client_periods(period: str) -> list[tuple[str, str, Path]]:
+    """``(client_code, client_gstin, period_dir)`` for every client in the master data."""
+    return _client_periods(period)
+
+
 def _client_periods(period: str) -> list[tuple[str, str, Path]]:
     if not MASTER_CSV.exists():
         raise FileNotFoundError(f"Missing {MASTER_CSV}. Ensure client_master.csv exists.")

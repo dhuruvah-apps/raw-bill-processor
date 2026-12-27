@@ -5,6 +5,7 @@ import os
 from typing import TYPE_CHECKING, cast
 
 from PySide6.QtCore import Qt, QThreadPool, Slot
+from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
@@ -29,7 +30,9 @@ from PySide6.QtWidgets import (
 
 from gst_auto.core.secrets import missing_required_secrets, save_settings
 from gst_auto.core.workspace import WORKSPACE
-from gst_auto.pipeline import bill_review, intake, master_data, tally_export
+from gst_auto.pipeline import bill_edit, bill_review, intake, master_data, tally_export
+from gst_auto.pipeline.bill_checks import NOTE_SEPARATOR
+from gst_auto.ui.bill_edit_dialog import BillEditDialog
 from gst_auto.ui.formatting import (
     ROW_FIELDS,
     TABLE_COLUMN_KEYS,
@@ -188,8 +191,10 @@ class MainWindow(QMainWindow):
         detail_layout.addLayout(decision_layout)
 
         decision_buttons = QHBoxLayout()
+        self.edit_button = QPushButton()
         self.approve_button = QPushButton()
         self.reject_button = QPushButton()
+        decision_buttons.addWidget(self.edit_button)
         decision_buttons.addWidget(self.approve_button)
         decision_buttons.addWidget(self.reject_button)
         detail_layout.addLayout(decision_buttons)
@@ -205,6 +210,7 @@ class MainWindow(QMainWindow):
         self.retry_button.clicked.connect(self._retry_bills)
         self.refresh_button.clicked.connect(self._queue_and_refresh)
         self.export_button.clicked.connect(self._export_tally)
+        self.edit_button.clicked.connect(self._edit_bill)
         self.approve_button.clicked.connect(lambda: self._decide("APPROVED"))
         self.reject_button.clicked.connect(lambda: self._decide("REJECTED"))
 
@@ -239,6 +245,7 @@ class MainWindow(QMainWindow):
         self.refresh_button.setText(text("refresh", self.language))
         self.export_button.setText(text("export", self.language))
         self.rejection_label.setText(text("rejection_reason", self.language))
+        self.edit_button.setText(text("edit_bill", self.language))
         self.approve_button.setText(text("approve", self.language))
         self.reject_button.setText(text("reject", self.language))
         self.table.setHorizontalHeaderLabels(
@@ -273,6 +280,7 @@ class MainWindow(QMainWindow):
             self.retry_button,
             self.refresh_button,
             self.export_button,
+            self.edit_button,
             self.approve_button,
             self.reject_button,
         ]:
@@ -379,6 +387,26 @@ class MainWindow(QMainWindow):
 
         self._run_worker(text("exporting", self.language), export, complete)
 
+    def _edit_bill(self) -> None:
+        row = self._selected_row()
+        if row is None:
+            QMessageBox.warning(self, text("no_bill_title", self.language), text("no_bill", self.language))
+            return
+
+        saved_hash: list[str] = []
+
+        def save(changes: dict[str, str]) -> None:
+            saved_hash.append(bill_edit.update_bill(self._period(), row["record_hash"], changes, self._operator()))
+
+        if BillEditDialog(row, self.language, save, self).exec() != QDialog.DialogCode.Accepted:
+            return
+        self._show_rows(bill_review.pending_bill_rows(self._period()))
+        for index, pending in enumerate(self.rows):
+            if pending["record_hash"] == saved_hash[-1]:
+                self.table.selectRow(index)
+                break
+        self.status_bar.showMessage(text("edit_saved", self.language))
+
     def _decide(self, status: str) -> None:
         row = self._selected_row()
         if row is None:
@@ -418,6 +446,9 @@ class MainWindow(QMainWindow):
             for column, field in enumerate(ROW_FIELDS):
                 item = QTableWidgetItem(data_text(field, row_data.get(field, ""), self.language))
                 item.setData(Qt.ItemDataRole.UserRole, row_data)
+                if row_data.get("review_notes"):
+                    item.setBackground(QColor("#fff4ce"))
+                    item.setToolTip(row_data["review_notes"].replace(NOTE_SEPARATOR, "\n"))
                 self.table.setItem(row_index, column, item)
         self.table.resizeColumnsToContents()
         self.status_bar.showMessage(text("pending_count", self.language, count=len(self.rows)))
@@ -444,7 +475,9 @@ class MainWindow(QMainWindow):
         if item is None:
             return
         row = cast("dict[str, str]", item.data(Qt.ItemDataRole.UserRole))
+        notes = [note for note in row.get("review_notes", "").split(NOTE_SEPARATOR) if note]
         lines = [
+            *([text("review_notes", self.language).upper() + ":", *notes, ""] if notes else []),
             f"{text('client', self.language)}: {row.get('client_code', '')} / {row.get('client_gstin', '')}",
             f"{text('invoice', self.language)}: {row.get('invoice_no', '')}",
             f"{text('date', self.language)}: {row.get('invoice_date', '')}",

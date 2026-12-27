@@ -6,6 +6,14 @@ Generated from the docstrings in the source code.
 
 ::: gst_auto.pipeline.master_data
 
+## Bill checks and corrections
+
+::: gst_auto.pipeline.bill_checks
+
+::: gst_auto.pipeline.bill_edit
+
+::: gst_auto.core.gstin
+
 ## Workspace bootstrap
 
 ::: gst_auto.core.bootstrap

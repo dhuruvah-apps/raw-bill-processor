@@ -34,14 +34,51 @@ Deterministic enrichment then fills in:
 Values that cannot be determined stay blank instead of being invented. Files that fail are moved to
 `03_Exceptions` and can be retried.
 
+## Automatic checks
+
+Every extracted bill is checked before it reaches the operator. There are two outcomes, because a bill in
+`03_Exceptions` is hidden from the review screen and blocks GSTR-1 for that period:
+
+| Finding | Outcome |
+| --- | --- |
+| Seller and buyer GSTINs are both on the bill but neither is the client's | **Exception** `WRONG_CLIENT`. Usually a bill dropped into the wrong client's folder |
+| Missing invoice number, unreadable date, GSTIN in an invalid format, totals that do not add up | **Exception** (as before) |
+| GSTIN check character is wrong | **Review note** `[GSTIN]` |
+| Invoice date is outside the return period | **Review note** `[DATE]` |
+| Line items do not add up to the taxable value | **Review note** `[TOTALS]` |
+| A line item's GST rate is not a standard rate (0, 0.25, 3, 5, 12, 18, 28, 40%) | **Review note** `[RATE]` |
+| A GSTIN on the bill is almost, or has the same PAN as, the client's | **Review note** `[CLIENT]` |
+
+**GSTIN auto-fix.** OCR often confuses look-alike characters (`O`/`0`, `I`/`1`, `B`/`8`, `S`/`5`, `Z`/`2`,
+`G`/`6`). When a GSTIN fails its check character, the app tries swapping those characters and uses the result
+**only if exactly one fix produces a valid GSTIN**. The bill then carries a `[FIXED]` note showing the original
+and the corrected value, so you can confirm it against the bill. If several fixes are possible, or none, the
+GSTIN is left as read and flagged.
+
+The "wrong client" check only applies when both parties' GSTINs were read, and it tolerates a slightly
+misread client GSTIN (a `[CLIENT]` note instead).
+
 ## Review and approve
 
 In the desktop app, enter the **Period** (for example `11-2026`) and your **Operator** name, then:
 
 1. **Process Raw Bills** reads everything in the upload folders and queues the results.
-2. Select a bill to see its extracted values, item-level GST rates and the original image.
-3. **Approve**, or **Reject** with a reason (a reason is required).
-4. **Retry Failed** re-runs files that were quarantined; **Queue / Refresh** reloads the pending list.
+2. Select a bill to see its extracted values, item-level GST rates and the original image. Bills with review
+   notes are highlighted in yellow, and the notes are listed at the top of the details.
+3. **Edit Bill** corrects misread details (see below).
+4. **Approve**, or **Reject** with a reason (a reason is required).
+5. **Retry Failed** re-runs files that were quarantined; **Queue / Refresh** reloads the pending list.
+
+### Editing a bill
+
+**Edit Bill** opens the party GSTIN, party name, invoice number and invoice date of the selected pending
+bill. Values are validated (GSTIN format, a real date, a non-empty invoice number) and the notes about the
+GSTIN and date are refreshed straight away, so a corrected bill loses its warning. Correcting the GSTIN or
+invoice number changes the bill's internal ID; a correction that would duplicate another bill for the period
+is refused. Amounts and line items are not editable here.
+
+Every change is recorded in `bill_edits.csv` next to the bill file (time, operator, field, old and new value)
+for audit. Only bills that are still pending can be edited.
 
 ## Export to Tally
 
