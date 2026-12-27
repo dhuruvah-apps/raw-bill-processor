@@ -395,8 +395,10 @@ class MainWindow(QMainWindow):
 
         saved_hash: list[str] = []
 
-        def save(changes: dict[str, str]) -> None:
-            saved_hash.append(bill_edit.update_bill(self._period(), row["record_hash"], changes, self._operator()))
+        def save(changes: dict[str, str], items: list[dict[str, str]]) -> None:
+            saved_hash.append(
+                bill_edit.update_bill(self._period(), row["record_hash"], changes, self._operator(), items)
+            )
 
         if BillEditDialog(row, self.language, save, self).exec() != QDialog.DialogCode.Accepted:
             return

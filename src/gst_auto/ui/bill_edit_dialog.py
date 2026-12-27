@@ -1,19 +1,26 @@
-"""Dialog for correcting the details of a pending bill that were misread (GSTIN, party, invoice number, date)."""
+"""Dialog for correcting a pending bill: details, amounts and line items that were misread."""
 from __future__ import annotations
 
+import json
 from typing import TYPE_CHECKING
 
 from PySide6.QtWidgets import (
     QDialog,
     QDialogButtonBox,
     QFormLayout,
+    QHBoxLayout,
     QLabel,
     QLineEdit,
     QMessageBox,
+    QPushButton,
+    QTableWidget,
+    QTableWidgetItem,
+    QTabWidget,
     QVBoxLayout,
     QWidget,
 )
 
+from gst_auto.pipeline import bill_amounts
 from gst_auto.pipeline.bill_checks import NOTE_SEPARATOR
 from gst_auto.ui.translations import text
 
@@ -21,29 +28,62 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
 # (bill field, text key for its label)
-EDIT_FIELDS = [
+DETAIL_FIELDS = [
     ("counterparty_gstin", "party_gstin"),
     ("counterparty_name", "party"),
     ("invoice_no", "invoice"),
     ("invoice_date", "date"),
 ]
+AMOUNT_FIELDS = [
+    ("taxable_value", "taxable"),
+    ("cgst", "cgst"),
+    ("sgst", "sgst"),
+    ("igst", "igst"),
+    ("cess", "cess"),
+    ("grand_total", "grand_total"),
+    ("hsn_sac", "hsn_sac"),
+    ("pos_state_code", "state"),
+]
+ITEM_COLUMNS = [
+    ("item_description", "item_description"),
+    ("hsn_sac", "hsn_sac"),
+    ("quantity", "qty"),
+    ("unit", "item_unit"),
+    ("rate", "rate"),
+    ("taxable_value", "taxable"),
+    ("tax_rate", "item_gst_rate"),
+]
+
+
+def _show(value: object) -> str:
+    if isinstance(value, bool) or value is None:
+        return ""
+    if isinstance(value, int | float):
+        return f"{value:.2f}".rstrip("0").rstrip(".")
+    return str(value)
 
 
 class BillEditDialog(QDialog):
-    """Form with the editable details. `save` applies the change and raises ValueError if it is not valid."""
+    """Edit form. `save(changes, items)` applies the correction and raises ValueError if it is refused.
+
+    When the total does not equal the taxable value plus taxes, the first Save recalculates the total and
+    leaves the form open for a check. If it still does not add up on a later Save, the save is refused.
+    """
 
     def __init__(
         self,
         row: dict[str, str],
         language: str,
-        save: Callable[[dict[str, str]], None],
+        save: Callable[[dict[str, str], list[dict[str, str]]], None],
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
+        self.row = row
         self.language = language
         self._save = save
+        self._total_recalculated = False
         self.setWindowTitle(text("edit_bill_title", language))
-        self.setMinimumWidth(520)
+        self.resize(780, 560)
 
         layout = QVBoxLayout(self)
         notes = [note for note in row.get("review_notes", "").split(NOTE_SEPARATOR) if note]
@@ -53,12 +93,12 @@ class BillEditDialog(QDialog):
             heading.setStyleSheet("background: #fff4ce; border: 1px solid #e0b000; padding: 6px;")
             layout.addWidget(heading)
 
-        form = QFormLayout()
         self.inputs: dict[str, QLineEdit] = {}
-        for field, label_key in EDIT_FIELDS:
-            self.inputs[field] = QLineEdit(row.get(field, ""))
-            form.addRow(text(label_key, language), self.inputs[field])
-        layout.addLayout(form)
+        tabs = QTabWidget()
+        tabs.addTab(self._form_tab(DETAIL_FIELDS), text("tab_details", language))
+        tabs.addTab(self._form_tab(AMOUNT_FIELDS), text("tab_amounts", language))
+        tabs.addTab(self._items_tab(), text("tab_items", language))
+        layout.addWidget(tabs, 1)
         layout.addWidget(QLabel(text("edit_bill_hint", language)))
 
         buttons = QDialogButtonBox(
@@ -70,12 +110,109 @@ class BillEditDialog(QDialog):
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
 
+    def _form_tab(self, fields: list[tuple[str, str]]) -> QWidget:
+        tab = QWidget()
+        form = QFormLayout(tab)
+        for field, label_key in fields:
+            self.inputs[field] = QLineEdit(self.row.get(field, ""))
+            form.addRow(text(label_key, self.language), self.inputs[field])
+        return tab
+
+    def _items_tab(self) -> QWidget:
+        tab = QWidget()
+        layout = QVBoxLayout(tab)
+        self.items_table = QTableWidget(0, len(ITEM_COLUMNS))
+        self.items_table.setHorizontalHeaderLabels([text(key, self.language) for _, key in ITEM_COLUMNS])
+        self.items_table.horizontalHeader().setStretchLastSection(True)
+        self.items_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        layout.addWidget(self.items_table)
+
+        try:
+            items = json.loads(self.row.get("items_json") or "[]")
+        except json.JSONDecodeError:
+            items = []
+        for item in items if isinstance(items, list) else []:
+            if isinstance(item, dict):
+                self._add_item_row({key: _show(item.get(key)) for key, _ in ITEM_COLUMNS})
+
+        buttons = QHBoxLayout()
+        add = QPushButton(text("add_item", self.language))
+        add.clicked.connect(lambda: self._add_item_row({}))
+        delete = QPushButton(text("delete_item", self.language))
+        delete.clicked.connect(self._delete_selected_items)
+        recalculate = QPushButton(text("recalc_from_items", self.language))
+        recalculate.clicked.connect(self._recalculate_from_items)
+        for button in (add, delete):
+            buttons.addWidget(button)
+        buttons.addStretch()
+        buttons.addWidget(recalculate)
+        layout.addLayout(buttons)
+        return tab
+
+    def _add_item_row(self, values: dict[str, str]) -> None:
+        row_index = self.items_table.rowCount()
+        self.items_table.insertRow(row_index)
+        for column, (key, _) in enumerate(ITEM_COLUMNS):
+            self.items_table.setItem(row_index, column, QTableWidgetItem(values.get(key, "")))
+
+    def _delete_selected_items(self) -> None:
+        for index in sorted({i.row() for i in self.items_table.selectedIndexes()}, reverse=True):
+            self.items_table.removeRow(index)
+
     def values(self) -> dict[str, str]:
         return {field: widget.text().strip() for field, widget in self.inputs.items()}
 
-    def accept(self) -> None:
+    def items(self) -> list[dict[str, str]]:
+        """The line items as typed; completely empty rows are ignored."""
+        items: list[dict[str, str]] = []
+        for row_index in range(self.items_table.rowCount()):
+            item: dict[str, str] = {}
+            for column, (key, _) in enumerate(ITEM_COLUMNS):
+                cell = self.items_table.item(row_index, column)
+                item[key] = cell.text().strip() if cell else ""
+            if any(item.values()):
+                items.append(item)
+        return items
+
+    def _recalculate_from_items(self) -> None:
+        """Fill the taxable value, taxes and total from the line items and their GST rates."""
         try:
-            self._save(self.values())
+            items = [bill_amounts.clean_item(item) for item in self.items()]
+            origin = bill_amounts.origin_state(
+                self.row.get("supply_direction", ""),
+                self.row.get("client_gstin", ""),
+                self.inputs["counterparty_gstin"].text(),
+            )
+            place = self.inputs["pos_state_code"].text().strip() or origin
+            amounts = bill_amounts.amounts_from_items(
+                items,
+                inter_state=bill_amounts.is_inter_state(place, origin),
+                cess=bill_amounts.parse_amount(self.inputs["cess"].text(), "Cess"),
+            )
+        except ValueError as exc:
+            QMessageBox.warning(self, text("edit_error_title", self.language), str(exc))
+            return
+        for field, value in amounts.items():
+            self.inputs[field].setText(value)
+
+    def _total_is_off(self, values: dict[str, str]) -> bool:
+        try:
+            return not bill_amounts.total_matches(values)
+        except ValueError:
+            return False  # a value that is not a number is reported by the save itself
+
+    def accept(self) -> None:
+        values = self.values()
+        if not self._total_recalculated and self._total_is_off(values):
+            self._total_recalculated = True
+            total = bill_amounts.money(bill_amounts.parts_total(values))
+            self.inputs["grand_total"].setText(total)
+            QMessageBox.information(
+                self, text("edit_bill_title", self.language), text("edit_total_recalculated", self.language, total=total)
+            )
+            return
+        try:
+            self._save(values, self.items())
         except (ValueError, OSError) as exc:
             QMessageBox.warning(self, text("edit_error_title", self.language), str(exc))
             return

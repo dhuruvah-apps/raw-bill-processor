@@ -105,12 +105,12 @@ def test_edit_dialog_saves_the_values_and_stays_open_on_a_rejected_one(monkeypat
     app = QApplication.instance() or QApplication([])
     warnings: list[str] = []
     monkeypatch.setattr(QMessageBox, "warning", lambda _p, _t, message: warnings.append(message))
-    saved: list[dict[str, str]] = []
+    saved: list[tuple[dict[str, str], list[dict[str, str]]]] = []
 
-    def save(changes: dict[str, str]) -> None:
+    def save(changes: dict[str, str], items: list[dict[str, str]]) -> None:
         if changes["counterparty_gstin"] == "BAD":
             raise ValueError("The GSTIN must be 15 characters")
-        saved.append(changes)
+        saved.append((changes, items))
 
     row = {"counterparty_gstin": "27AAPFU0939F1ZX", "counterparty_name": "Vendor", "invoice_no": "INV-1",
            "invoice_date": "2026-11-05", "review_notes": "[GSTIN] failed the check"}
@@ -124,9 +124,93 @@ def test_edit_dialog_saves_the_values_and_stays_open_on_a_rejected_one(monkeypat
 
     dialog.inputs["counterparty_gstin"].setText(" 27AAPFU0939F1ZV ")
     dialog.accept()
-    assert saved == [{"counterparty_gstin": "27AAPFU0939F1ZV", "counterparty_name": "Vendor",
-                      "invoice_no": "INV-1", "invoice_date": "2026-11-05"}]
+    (changes, items), = saved
+    assert changes["counterparty_gstin"] == "27AAPFU0939F1ZV"
+    assert (changes["counterparty_name"], changes["invoice_no"], changes["invoice_date"]) == (
+        "Vendor", "INV-1", "2026-11-05")
+    assert items == []
     assert dialog.result() == 1
+    assert app is not None
+
+
+EDIT_ROW = {
+    "client_gstin": "33AABCT1234D1Z1", "supply_direction": "PURCHASE", "counterparty_gstin": "27AAPFU0939F1ZV",
+    "taxable_value": "1000", "cgst": "0", "sgst": "0", "igst": "180", "cess": "0", "grand_total": "1180",
+    "pos_state_code": "33", "hsn_sac": "998311",
+    "items_json": '[{"item_description":"Widget","hsn_sac":"998311","quantity":2,"unit":"NOS","rate":500.0,'
+                  '"taxable_value":1000.0,"tax_rate":18.0,"igst":180.0}]',
+}
+
+
+def test_edit_dialog_shows_the_amounts_and_line_items(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    app = QApplication.instance() or QApplication([])
+
+    dialog = BillEditDialog(EDIT_ROW, "en", lambda _c, _i: None)
+
+    assert dialog.inputs["grand_total"].text() == "1180"
+    assert dialog.inputs["pos_state_code"].text() == "33"
+    assert dialog.items() == [{"item_description": "Widget", "hsn_sac": "998311", "quantity": "2", "unit": "NOS",
+                               "rate": "500", "taxable_value": "1000", "tax_rate": "18"}]
+    dialog._add_item_row({})  # a blank row is ignored when saving
+    assert len(dialog.items()) == 1
+    dialog.items_table.selectRow(0)
+    dialog._delete_selected_items()
+    assert dialog.items() == []
+    assert app is not None
+
+
+def test_edit_dialog_recalculates_a_wrong_total_once_then_lets_the_save_refuse_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    app = QApplication.instance() or QApplication([])
+    shown: list[str] = []
+    refused: list[str] = []
+    monkeypatch.setattr(QMessageBox, "information", lambda _p, _t, message: shown.append(message))
+    monkeypatch.setattr(QMessageBox, "warning", lambda _p, _t, message: refused.append(message))
+    saves: list[str] = []
+
+    def save(changes: dict[str, str], _items: list[dict[str, str]]) -> None:
+        if abs(float(changes["grand_total"]) - 1580) > 1.5:  # stands in for the backend's total check
+            raise ValueError("The total does not equal the taxable value plus taxes")
+        saves.append(changes["grand_total"])
+
+    dialog = BillEditDialog(EDIT_ROW, "en", save)
+    dialog.inputs["taxable_value"].setText("1400")  # total (1180) no longer matches 1400 + 180
+
+    dialog.accept()  # first try: the total is recalculated for the operator to check
+    assert dialog.inputs["grand_total"].text() == "1580.00"
+    assert "recalculated to 1580.00" in shown[0]
+    assert saves == [] and dialog.result() == 0
+
+    dialog.inputs["grand_total"].setText("9999")  # the operator overrides it with a wrong figure
+    dialog.accept()  # second try: no more recalculation, the save is refused
+    assert len(shown) == 1
+    assert refused == ["The total does not equal the taxable value plus taxes"]
+    assert dialog.result() == 0
+
+    dialog.inputs["grand_total"].setText("1580")
+    dialog.accept()
+    assert saves == ["1580"] and dialog.result() == 1
+    assert app is not None
+
+
+def test_edit_dialog_recalculates_amounts_from_the_items(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    app = QApplication.instance() or QApplication([])
+    dialog = BillEditDialog(EDIT_ROW, "en", lambda _c, _i: None)
+    dialog.items_table.item(0, 5).setText("2000")  # type: ignore[union-attr]  # taxable value of the item
+
+    dialog._recalculate_from_items()  # supplier in 27, place of supply 33: inter-state, so IGST
+
+    assert {k: dialog.inputs[k].text() for k in ("taxable_value", "cgst", "sgst", "igst", "grand_total")} == {
+        "taxable_value": "2000.00", "cgst": "0.00", "sgst": "0.00", "igst": "360.00", "grand_total": "2360.00"}
+
+    dialog.inputs["pos_state_code"].setText("27")  # now within the supplier's state: CGST + SGST
+    dialog._recalculate_from_items()
+    assert (dialog.inputs["cgst"].text(), dialog.inputs["sgst"].text(), dialog.inputs["igst"].text()) == (
+        "180.00", "180.00", "0.00")
     assert app is not None
 
 

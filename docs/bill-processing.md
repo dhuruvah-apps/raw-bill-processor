@@ -65,20 +65,50 @@ In the desktop app, enter the **Period** (for example `11-2026`) and your **Oper
 1. **Process Raw Bills** reads everything in the upload folders and queues the results.
 2. Select a bill to see its extracted values, item-level GST rates and the original image. Bills with review
    notes are highlighted in yellow, and the notes are listed at the top of the details.
-3. **Edit Bill** corrects misread details (see below).
+3. **Edit Bill** corrects anything that was misread (see below).
 4. **Approve**, or **Reject** with a reason (a reason is required).
 5. **Retry Failed** re-runs files that were quarantined; **Queue / Refresh** reloads the pending list.
 
 ### Editing a bill
 
-**Edit Bill** opens the party GSTIN, party name, invoice number and invoice date of the selected pending
-bill. Values are validated (GSTIN format, a real date, a non-empty invoice number) and the notes about the
-GSTIN and date are refreshed straight away, so a corrected bill loses its warning. Correcting the GSTIN or
-invoice number changes the bill's internal ID; a correction that would duplicate another bill for the period
-is refused. Amounts and line items are not editable here.
+**Edit Bill** opens the selected pending bill in three tabs:
 
-Every change is recorded in `bill_edits.csv` next to the bill file (time, operator, field, old and new value)
-for audit. Only bills that are still pending can be edited.
+| Tab | What you can change |
+| --- | --- |
+| **Details** | Party GSTIN, party name, invoice number, invoice date |
+| **Amounts** | Taxable value, CGST, SGST, IGST, cess, total, HSN/SAC and the place of supply (2-digit state code) |
+| **Line items** | Description, HSN/SAC, quantity, unit, rate, taxable value and GST % of each line. Add or delete lines |
+
+**Recalculate Amounts from Items** (on the Line items tab) fills the taxable value, taxes and total from the
+lines and their GST rates, splitting the tax as CGST + SGST or IGST to suit the place of supply. If you edit
+the lines but not the taxable value, the taxable value is taken from the lines when you save.
+
+**Rules.** The Tally export and GSTR-1 depend on a consistent bill, so a save is refused, with the reasons
+listed, when:
+
+- the total is not the taxable value plus CGST, SGST, IGST and cess (within Rs 1.50 for rounding);
+- the tax split does not suit the place of supply: within the supplier's state (the client's state for
+  sales) the tax must be CGST + SGST, equal to each other, and never IGST; for another state it must be IGST
+  only;
+- the taxable value or total is zero, a figure is negative or not a number, the state code is not a real
+  one, or an HSN/SAC is not 4, 6 or 8 digits.
+
+**Wrong total, one automatic try.** If you press **Save** and the total does not match, the app recalculates
+the total for you, puts it in the form and asks you to check the figures and save again. If it still does not
+add up on that later save (for example because you typed a different total), the save is refused. If the
+bill itself is inconsistent, for example the supplier charged IGST on a local sale, reject it instead.
+
+These rules apply only when amounts, the place of supply or the lines are changed. Fixing a GSTIN or date
+on a bill whose amounts were already odd is never blocked.
+
+After an edit the review notes about the details you changed are redone, so a corrected bill loses its
+warning. Notes about totals and GST rates are redone when you changed amounts or lines. Correcting the GSTIN
+or invoice number changes the bill's internal ID, and a correction that would duplicate another bill for the
+period is refused.
+
+Every change is recorded in `bill_edits.csv` next to the bill file (time, operator, field, old and new value;
+a line-item change is logged as the old and new item list) for audit. Only bills that are still pending can
+be edited.
 
 ## Export to Tally
 

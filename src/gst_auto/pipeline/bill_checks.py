@@ -27,6 +27,7 @@ if TYPE_CHECKING:
 
 NOTE_SEPARATOR = " | "
 IDENTITY_TAGS = ("[GSTIN]", "[DATE]", "[FIXED]")  # notes that depend on the details an operator can edit
+AMOUNT_TAGS = ("[TOTALS]", "[RATE]")  # notes that depend on the amounts and items an operator can edit
 CLOSE_GSTIN_RATIO = 0.85  # a GSTIN this similar to the client's is probably a misread of it
 ITEM_TOTAL_TOLERANCE = 2.0
 ITEM_TOTAL_TOLERANCE_PCT = 0.005
@@ -142,10 +143,18 @@ def review_notes(row: Row, return_period: str, gstin_note: str = "") -> str:
     return NOTE_SEPARATOR.join(part for part in parts if part)
 
 
+def refresh_notes(existing: str, row: Row, return_period: str, *, include_amounts: bool = False) -> str:
+    """After an operator edits a bill: drop the old notes about what changed and add fresh ones.
+
+    Notes about the GSTIN and date are always redone; those about totals and GST rates only when the
+    amounts or items were edited (the original discount is not stored, so redoing them blindly could add a
+    false alarm to a bill whose amounts were not touched)."""
+    tags = (*IDENTITY_TAGS, *AMOUNT_TAGS) if include_amounts else IDENTITY_TAGS
+    kept = [note for note in existing.split(NOTE_SEPARATOR) if note and not note.startswith(tags)]
+    fresh = [*identity_notes(row, return_period), *(amount_notes(row) if include_amounts else [])]
+    return NOTE_SEPARATOR.join([*fresh, *kept])
+
+
 def refresh_identity_notes(existing: str, row: Row, return_period: str) -> str:
     """After an operator edits the GSTIN or date: drop the old notes about them and add fresh ones."""
-    kept = [
-        note for note in existing.split(NOTE_SEPARATOR)
-        if note and not note.startswith(IDENTITY_TAGS)
-    ]
-    return NOTE_SEPARATOR.join([*identity_notes(row, return_period), *kept])
+    return refresh_notes(existing, row, return_period)

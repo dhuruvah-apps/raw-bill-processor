@@ -12,6 +12,8 @@ Generated from the docstrings in the source code.
 
 ::: gst_auto.pipeline.bill_edit
 
+::: gst_auto.pipeline.bill_amounts
+
 ::: gst_auto.core.gstin
 
 ## Workspace bootstrap
