@@ -59,6 +59,9 @@ CANONICAL_COLUMNS = [
     "cgst", "sgst", "igst", "cess", "grand_total", "items_json", "source_file",
     "review_notes",
 ]
+# Kept with held bills (not with processed ones) so an operator can see who is on the bill and move it to
+# the right client when it was dropped into the wrong folder.
+EXCEPTION_EXTRA_COLUMNS = ["seller_gstin", "buyer_gstin", "seller_name", "buyer_name"]
 
 HEADER_MAP = {
     "direction": "supply_direction",
@@ -598,8 +601,11 @@ def process_single_file(file_path: Path) -> None:
             for (_, row), gstin_note in zip(df.iterrows(), gstin_notes, strict=True)
         ]
         df["exception_reason"] = df.apply(validate_row, axis=1)
+        for extra in EXCEPTION_EXTRA_COLUMNS:
+            if extra not in df.columns:
+                df[extra] = ""
         clean_df = df[df["exception_reason"] == ""][CANONICAL_COLUMNS]
-        exc_df = df[df["exception_reason"] != ""][[*CANONICAL_COLUMNS, "exception_reason"]]
+        exc_df = df[df["exception_reason"] != ""][[*CANONICAL_COLUMNS, *EXCEPTION_EXTRA_COLUMNS, "exception_reason"]]
 
         # A successful (re)run of this file supersedes its earlier failures/exceptions
         resolve_intake_exceptions(exceptions_dir, file_path.name, set(clean_df["record_hash"]))

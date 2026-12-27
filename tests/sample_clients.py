@@ -5,7 +5,10 @@ from pathlib import Path
 from types import ModuleType
 from typing import TypeVar
 
+import pandas as pd
 import pytest
+
+from gst_auto.pipeline import intake
 
 M = TypeVar("M", bound=ModuleType)
 
@@ -19,6 +22,30 @@ DEMO_CLIENT: dict[str, str] = {
 }
 
 MASTER_COLUMNS = ["client_code", "legal_name", "gstin", "filing_frequency", "client_email", "client_whatsapp"]
+
+SECOND_CLIENT: dict[str, str] = {
+    **DEMO_CLIENT, "client_code": "C200", "legal_name": "Second Ltd", "gstin": "27AAPFU0939F1ZV",
+}
+HELD_VENDOR_GSTIN = "29AAACB1234C1Z5"
+HELD_PERIOD = "11-2026"
+HELD_COLUMNS = [*intake.CANONICAL_COLUMNS, *intake.EXCEPTION_EXTRA_COLUMNS, "exception_reason"]
+
+
+def held_row(invoice_no: str = "INV-1", **overrides: str) -> dict[str, str]:
+    """A bill held in 03_Exceptions (by default for DEMO_CLIENT, missing nothing but its reason)."""
+    row = dict.fromkeys(HELD_COLUMNS, "")
+    row.update(
+        client_gstin=DEMO_CLIENT["gstin"], return_period=HELD_PERIOD, supply_direction="PURCHASE",
+        voucher_type="INV", invoice_no=invoice_no, invoice_date="2026-11-05", counterparty_gstin=HELD_VENDOR_GSTIN,
+        counterparty_name="Vendor", pos_state_code="33", hsn_sac="998311", taxable_value="1000", cgst="0",
+        sgst="0", igst="180", cess="0", grand_total="1180", items_json="[]", source_file="bill.png",
+        seller_gstin=HELD_VENDOR_GSTIN, buyer_gstin=DEMO_CLIENT["gstin"], exception_reason="MISSING_INVOICE_NO",
+    )
+    row.update(overrides)
+    row["record_hash"] = intake.make_hash(
+        row["client_gstin"], row["supply_direction"], row["counterparty_gstin"], row["invoice_no"], HELD_PERIOD
+    )
+    return row
 
 
 @dataclass
@@ -62,3 +89,11 @@ class Workspace:
         path = self.clients / f"{client['client_code']}_{client['gstin']}" / fy / period
         path.mkdir(parents=True, exist_ok=True)
         return path
+
+
+def write_held(workspace: Workspace, client: dict[str, str], *rows: dict[str, str]) -> Path:
+    """Write bills held back in the client's 03_Exceptions folder; returns that folder."""
+    folder = workspace.period_dir(client) / "03_Exceptions"
+    folder.mkdir(exist_ok=True)
+    pd.DataFrame(rows, columns=HELD_COLUMNS).to_csv(folder / "intake_exceptions.csv", index=False)
+    return folder

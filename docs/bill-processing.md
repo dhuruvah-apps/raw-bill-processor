@@ -110,6 +110,35 @@ Every change is recorded in `bill_edits.csv` next to the bill file (time, operat
 a line-item change is logged as the old and new item list) for audit. Only bills that are still pending can
 be edited.
 
+## Exceptions
+
+The **Exceptions (N)** button next to **Export** shows how many bills are held back and how many files could
+not be read for the period (it turns yellow when there are any). Click it to deal with them. Held bills are
+hidden from the review queue and block GSTR-1 for that period until each one is released, moved or
+discarded, so they are never left behind unnoticed.
+
+### Held bills
+
+Select a bill to see why it was held (in plain language) and its original image. Three things can be done:
+
+| Action | When | What happens |
+| --- | --- | --- |
+| **Fix and Release** | The bill is real but something is wrong or missing (invoice number, date, sale or purchase, GSTIN, amounts) | Opens the same edit form as review, plus a **Direction** choice. The bill is released to the review queue only if it then passes **every check a freshly processed bill must pass**; otherwise the save is refused and the remaining problems are listed. It carries a `[RELEASED]` note |
+| **Move to Client...** | It is a real bill, but it was dropped into the wrong client's folder (`WRONG_CLIENT`) | You choose the client (the one whose GSTIN is printed on the bill is preselected) and **confirm**. The bill is classified again for that client (sale or purchase, and the other party), checked, and goes to **their** review queue with a `[MOVED]` note asking you to check the place of supply and tax split. Its original image moves with it. A move is refused unless the chosen client's GSTIN is on the bill, and if the bill fails a check for the new client it is held in *their* exceptions |
+| **Discard...** | It is not a real invoice, is a duplicate, or was dropped in by mistake | You type a reason; the bill is removed from the exceptions. It **never becomes processed data**, the reason is logged and the archived original is kept |
+
+There is deliberately no way to release a bill that fails the checks, and a wrong-client bill cannot be
+released by editing: move or discard it.
+
+Every action is recorded in `exception_actions.csv` in the client's `03_Exceptions` folder (time, operator,
+action, bill, original reason and your note), and survives after the held-bills file is removed.
+
+### Failed files
+
+Files that could not be read at all (rate limit, network error, no bill found) are listed with the error.
+**Retry Failed** reads them again (it needs the Gemini settings). **Discard...** sets a file aside with a
+reason: it is moved to `03_Exceptions\discarded`, not deleted.
+
 ## Export to Tally
 
 **Export Approved to Tally** writes the approved bills for the period as Tally Prime voucher XML and shows

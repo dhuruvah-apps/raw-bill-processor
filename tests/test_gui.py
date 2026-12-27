@@ -3,20 +3,23 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from PySide6.QtWidgets import QApplication, QMessageBox
+import pandas as pd
+import pytest
+from PySide6.QtWidgets import QApplication, QDialog, QInputDialog, QMessageBox
 
+from gst_auto.core import exceptions_util
 from gst_auto.core.secrets import missing_required_secrets
-from gst_auto.pipeline import master_data
-from gst_auto.ui import formatting, translations
+from gst_auto.pipeline import bill_review, intake, master_data
+from gst_auto.ui import exceptions_dialog, formatting, main_window, translations
 from gst_auto.ui.bill_edit_dialog import BillEditDialog
+from gst_auto.ui.exceptions_dialog import ExceptionsDialog
 from gst_auto.ui.main_window import MainWindow
 from gst_auto.ui.master_data_manager import ManageDialog, RecordDialog
-from tests.sample_clients import DEMO_CLIENT
+from tests.sample_clients import DEMO_CLIENT, SECOND_CLIENT, held_row, write_held
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from pathlib import Path
-
-    import pytest
 
     from tests.sample_clients import Workspace
 
@@ -211,6 +214,223 @@ def test_edit_dialog_recalculates_amounts_from_the_items(monkeypatch: pytest.Mon
     dialog._recalculate_from_items()
     assert (dialog.inputs["cgst"].text(), dialog.inputs["sgst"].text(), dialog.inputs["igst"].text()) == (
         "180.00", "180.00", "0.00")
+    assert app is not None
+
+
+@pytest.fixture
+def held(workspace: Workspace, monkeypatch: pytest.MonkeyPatch) -> Workspace:
+    """Three clients, with room for held bills: DEMO_CLIENT (C999), a third (C300) and SECOND_CLIENT (C200)."""
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    workspace.bind(bill_review)
+    workspace.bind(intake)
+    third = {**DEMO_CLIENT, "client_code": "C300", "legal_name": "Third Ltd", "gstin": "07AAACR5055K1Z4"}
+    workspace.write_master(DEMO_CLIENT, third, SECOND_CLIENT)
+    workspace.period_dir(SECOND_CLIENT)
+    return workspace
+
+
+def test_exceptions_dialog_lists_held_bills_and_failed_files(held: Workspace) -> None:
+    app = QApplication.instance() or QApplication([])
+    write_held(held, DEMO_CLIENT, held_row("INV-1"), held_row("INV-2", exception_reason="INVALID_DATE"))
+    folder = held.period_dir(DEMO_CLIENT) / "03_Exceptions"
+    (folder / "FAILED_scan.pdf").write_bytes(b"x")
+    exceptions_util.record_intake_failure(folder, "scan.pdf", "429 rate limit")
+
+    dialog = ExceptionsDialog("11-2026", "en", "Op", can_retry=True)
+
+    assert dialog.bills_table.rowCount() == 2
+    assert "2 held bill(s) and 1 failed file(s)" in dialog.summary.text()
+    reason = dialog.bills_table.item(0, 5)
+    assert reason is not None
+    assert (reason.text(), reason.toolTip()) == ("The invoice number is missing", "MISSING_INVOICE_NO")
+    assert [dialog.files_table.item(0, c).text() for c in (0, 1, 3)] == ["C999", "scan.pdf", "429 rate limit"]  # type: ignore[union-attr]
+    assert dialog.retry_button.isEnabled()
+    assert not ExceptionsDialog("11-2026", "en", "Op", can_retry=False).retry_button.isEnabled()
+    assert app is not None
+
+
+def test_moving_a_bill_asks_for_confirmation_and_preselects_the_client_on_the_bill(
+    held: Workspace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = QApplication.instance() or QApplication([])
+    write_held(held, DEMO_CLIENT, held_row("W-1", buyer_gstin=SECOND_CLIENT["gstin"], exception_reason="WRONG_CLIENT(x)"))
+    offered: list[tuple[list[str], int]] = []
+    asked: list[str] = []
+    told: list[str] = []
+
+    def get_item(_p: object, _t: str, _l: str, items: list[str], current: int = 0, _e: bool = True) -> tuple[str, bool]:
+        offered.append((items, current))
+        return items[current], True
+
+    def question(_p: object, _t: str, message: str) -> QMessageBox.StandardButton:
+        asked.append(message)
+        return QMessageBox.StandardButton.Yes
+
+    monkeypatch.setattr(QInputDialog, "getItem", get_item)
+    monkeypatch.setattr(QMessageBox, "question", question)
+    monkeypatch.setattr(QMessageBox, "information", lambda _p, _t, message: told.append(message))
+    dialog = ExceptionsDialog("11-2026", "en", "Op", can_retry=True)
+    dialog.bills_table.selectRow(0)
+
+    dialog._move()
+
+    (items, current), = offered
+    assert items[current].startswith("C200")  # the client whose GSTIN is on the bill, not just the first one
+    assert "Move invoice W-1 from C999 to C200" in asked[0]
+    assert "buyer GSTIN on the bill is C200's" in asked[0]
+    assert told == ["Moved to C200. It is now in their review queue."]
+    assert dialog.changed
+    assert dialog.bills_table.rowCount() == 0
+    moved = pd.read_csv(held.period_dir(SECOND_CLIENT) / "02_Processed" / "canonical_ready.csv", dtype=str)
+    assert moved["invoice_no"].tolist() == ["W-1"]
+    assert app is not None
+
+
+def test_declining_the_move_confirmation_changes_nothing(held: Workspace, monkeypatch: pytest.MonkeyPatch) -> None:
+    app = QApplication.instance() or QApplication([])
+    write_held(held, DEMO_CLIENT, held_row("W-1", buyer_gstin=SECOND_CLIENT["gstin"], exception_reason="WRONG_CLIENT(x)"))
+    monkeypatch.setattr(QInputDialog, "getItem", lambda _p, _t, _l, items, current=0, _e=True: (items[current], True))
+    monkeypatch.setattr(QMessageBox, "question", lambda *_: QMessageBox.StandardButton.No)
+    dialog = ExceptionsDialog("11-2026", "en", "Op", can_retry=True)
+    dialog.bills_table.selectRow(0)
+
+    dialog._move()
+
+    assert not dialog.changed
+    assert dialog.bills_table.rowCount() == 1
+    assert app is not None
+
+
+def test_discarding_needs_a_reason_and_cancelling_keeps_the_bill(held: Workspace, monkeypatch: pytest.MonkeyPatch) -> None:
+    app = QApplication.instance() or QApplication([])
+    write_held(held, DEMO_CLIENT, held_row("D-1"))
+    dialog = ExceptionsDialog("11-2026", "en", "Op", can_retry=True)
+    dialog.bills_table.selectRow(0)
+
+    monkeypatch.setattr(QInputDialog, "getText", lambda *_: ("", False))  # cancelled
+    dialog._discard_bill()
+    assert dialog.bills_table.rowCount() == 1
+
+    shown: list[str] = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda _p, _t, message: shown.append(message))
+    monkeypatch.setattr(QInputDialog, "getText", lambda *_: ("  ", True))  # no reason typed
+    dialog._discard_bill()
+    assert shown == ["Enter a reason for discarding the bill."]
+    assert dialog.bills_table.rowCount() == 1
+
+    monkeypatch.setattr(QInputDialog, "getText", lambda *_: ("Delivery note, not an invoice", True))
+    dialog._discard_bill()
+    assert dialog.bills_table.rowCount() == 0
+    log = pd.read_csv(held.period_dir(DEMO_CLIENT) / "03_Exceptions" / "exception_actions.csv", dtype=str)
+    assert log["note"].tolist() == ["Delivery note, not an invoice"]
+    assert app is not None
+
+
+def test_fix_and_release_opens_the_edit_form_for_a_held_bill(held: Workspace, monkeypatch: pytest.MonkeyPatch) -> None:
+    app = QApplication.instance() or QApplication([])
+    write_held(held, DEMO_CLIENT, held_row(""))
+    seen: list[tuple[dict[str, str], bool]] = []
+    told: list[str] = []
+
+    class FakeEdit:
+        def __init__(self, row: dict[str, str], _language: str, save: Callable[..., None], _parent: object, *, held: bool) -> None:
+            seen.append((row, held))
+            self.save = save
+
+        def exec(self) -> QDialog.DialogCode:
+            self.save({"invoice_no": "INV-5"}, [])  # what the form does when the operator presses Save
+            return QDialog.DialogCode.Accepted
+
+    monkeypatch.setattr(exceptions_dialog, "BillEditDialog", FakeEdit)
+    monkeypatch.setattr(QMessageBox, "information", lambda _p, _t, message: told.append(message))
+    dialog = ExceptionsDialog("11-2026", "en", "Op", can_retry=True)
+    dialog.bills_table.selectRow(0)
+
+    dialog._release()
+
+    assert seen[0][1] is True
+    assert seen[0][0]["review_notes"] == "The invoice number is missing"  # the form explains why it was held
+    assert told == ["The bill was released to the review queue."]
+    assert dialog.changed
+    assert dialog.bills_table.rowCount() == 0
+    released = pd.read_csv(held.period_dir(DEMO_CLIENT) / "02_Processed" / "canonical_ready.csv", dtype=str)
+    assert released["invoice_no"].tolist() == ["INV-5"]
+    assert app is not None
+
+
+def test_retry_hands_the_work_back_to_the_main_window(held: Workspace) -> None:
+    app = QApplication.instance() or QApplication([])
+    dialog = ExceptionsDialog("11-2026", "en", "Op", can_retry=True)
+
+    dialog._retry()
+
+    assert dialog.retry_requested
+    assert dialog.result() == 1
+    assert app is not None
+
+
+def test_edit_form_for_a_held_bill_asks_for_the_direction(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    app = QApplication.instance() or QApplication([])
+    row = {**EDIT_ROW, "supply_direction": "UNKNOWN", "review_notes": "Could not tell whether this is a sale"}
+
+    held_form = BillEditDialog(row, "en", lambda _c, _i: None, held=True)
+    review_form = BillEditDialog(row, "en", lambda _c, _i: None)
+
+    assert held_form.direction_combo.currentText() == ""  # not guessed
+    assert "supply_direction" not in held_form.values()  # so the save would still report it
+    held_form.direction_combo.setCurrentText("PURCHASE")
+    assert held_form.values()["supply_direction"] == "PURCHASE"
+    assert not hasattr(review_form, "direction_combo")
+    assert "supply_direction" not in review_form.values()
+    assert app is not None
+
+
+def test_main_window_button_counts_what_waits_for_the_period(held: Workspace) -> None:
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow()
+    assert window.exceptions_button.text() == "Exceptions (0)"
+    assert window.exceptions_button.styleSheet() == ""
+
+    write_held(held, DEMO_CLIENT, held_row("A-1"))
+    window._update_exceptions_button()
+
+    assert window.exceptions_button.text() == "Exceptions (1)"
+    assert window.exceptions_button.styleSheet() != ""
+    assert window.exceptions_button.isEnabled()  # held bills need no API keys
+    window.period_input.setText("12-2026")
+    window._update_exceptions_button()
+    assert window.exceptions_button.text() == "Exceptions (0)"
+    window.close()
+    assert app is not None
+
+
+def test_closing_the_exceptions_screen_refreshes_the_queue_and_can_start_a_retry(
+    held: Workspace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow()
+    retried: list[bool] = []
+    monkeypatch.setattr(window, "_retry_bills", lambda: retried.append(True))
+
+    class FakeScreen:
+        changed = True
+        retry_requested = True
+
+        def __init__(self, *_: object) -> None:
+            pass
+
+        def exec(self) -> int:
+            write_held(held, DEMO_CLIENT, held_row("B-1"))  # what the operator did meanwhile
+            return 0
+
+    monkeypatch.setattr(main_window, "ExceptionsDialog", FakeScreen)
+
+    window._open_exceptions()
+
+    assert retried == [True]
+    assert window.exceptions_button.text() == "Exceptions (1)"
+    window.close()
     assert app is not None
 
 

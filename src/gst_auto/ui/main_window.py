@@ -30,9 +30,10 @@ from PySide6.QtWidgets import (
 
 from gst_auto.core.secrets import missing_required_secrets, save_settings
 from gst_auto.core.workspace import WORKSPACE
-from gst_auto.pipeline import bill_edit, bill_review, intake, master_data, tally_export
+from gst_auto.pipeline import bill_edit, bill_review, exception_review, intake, master_data, tally_export
 from gst_auto.pipeline.bill_checks import NOTE_SEPARATOR
 from gst_auto.ui.bill_edit_dialog import BillEditDialog
+from gst_auto.ui.exceptions_dialog import ExceptionsDialog
 from gst_auto.ui.formatting import (
     ROW_FIELDS,
     TABLE_COLUMN_KEYS,
@@ -129,6 +130,7 @@ class MainWindow(QMainWindow):
         controls.addWidget(self.period_label)
         self.period_input = QLineEdit("11-2026")
         self.period_input.setMaximumWidth(130)
+        self.period_input.editingFinished.connect(self._update_exceptions_button)
         controls.addWidget(self.period_input)
         self.operator_label = QLabel()
         controls.addWidget(self.operator_label)
@@ -159,6 +161,9 @@ class MainWindow(QMainWindow):
             self.export_button,
         ]:
             controls.addWidget(button)
+        self.exceptions_button = QPushButton()
+        self.exceptions_button.clicked.connect(self._open_exceptions)
+        controls.addWidget(self.exceptions_button)
         main_layout.addLayout(controls)
 
         splitter = QSplitter(Qt.Orientation.Horizontal)
@@ -255,8 +260,34 @@ class MainWindow(QMainWindow):
             self._show_selected(self.table.currentRow())
         elif not self.rows:
             self.preview_label.setText(text("preview_prompt", self.language))
+        self._update_exceptions_button()
         self._refresh_actions()
         self.status_bar.showMessage(text("ready", self.language))
+
+    def _update_exceptions_button(self) -> None:
+        """Show how many held bills and failed files wait for the period, so they are never overlooked."""
+        try:
+            count = exception_review.count_open(self._period())
+        except (OSError, ValueError):  # no master data yet, or a period that is not MM-YYYY
+            count = 0
+        self.exceptions_button.setText(text("exceptions_button", self.language, count=count))
+        self.exceptions_button.setStyleSheet("background: #fff4ce;" if count else "")
+
+    def _open_exceptions(self) -> None:
+        try:
+            dialog = ExceptionsDialog(
+                self._period(), self.language, self._operator(), not self.missing_settings, self
+            )
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, text("action_error_title", self.language), str(exc))
+            return
+        dialog.exec()
+        if dialog.changed:  # bills were released or moved: show them in the review queue
+            bill_review.queue_processed_bills(self._period())
+            self._show_rows(bill_review.pending_bill_rows(self._period()))
+        self._update_exceptions_button()
+        if dialog.retry_requested:
+            self._retry_bills()
 
     def _period(self) -> str:
         return self.period_input.text().strip() or bill_review.DEFAULT_PERIOD
@@ -285,6 +316,7 @@ class MainWindow(QMainWindow):
             self.reject_button,
         ]:
             button.setEnabled(enabled)
+        self.exceptions_button.setEnabled(not self._busy)  # held bills need no API keys
 
     def _open_settings(self) -> None:
         dialog = SettingsDialog(self.language, self)
@@ -440,6 +472,7 @@ class MainWindow(QMainWindow):
 
     def _show_rows(self, result: object) -> None:
         self._set_busy(False)
+        self._update_exceptions_button()
         self.rows = cast("list[dict[str, str]]", result)
         self.table.setRowCount(0)
         for row_data in self.rows:

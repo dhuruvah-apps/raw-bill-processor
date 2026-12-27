@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import csv
 import json
+from dataclasses import dataclass
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
@@ -23,11 +24,12 @@ from gst_auto.pipeline.bill_checks import refresh_notes
 from gst_auto.pipeline.intake import make_hash, parse_mixed_dates
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Collection, Iterable, Mapping
     from pathlib import Path
 
 DETAIL_FIELDS = ("counterparty_gstin", "counterparty_name", "invoice_no", "invoice_date")
 EDITABLE_FIELDS = (*DETAIL_FIELDS, "hsn_sac", "pos_state_code", *bill_amounts.AMOUNT_FIELDS)
+EXCEPTION_FIELDS = (*EDITABLE_FIELDS, "supply_direction")  # a held bill may also need its direction set
 MONEY_FIELDS = (*bill_amounts.AMOUNT_FIELDS, "pos_state_code")  # changing these triggers the consistency rules
 AMOUNT_LABELS = {
     "taxable_value": "Taxable value", "cgst": "CGST", "sgst": "SGST", "igst": "IGST", "cess": "Cess",
@@ -59,6 +61,10 @@ def _clean_value(field: str, value: str) -> str:
             raise ValueError("The place of supply must be a valid 2-digit state code, e.g. 33.")
     elif field == "hsn_sac":
         value = bill_amounts.clean_hsn(value)
+    elif field == "supply_direction":
+        value = value.upper()
+        if value not in {"SALES", "PURCHASE"}:
+            raise ValueError("The supply direction must be SALES or PURCHASE.")
     return value
 
 
@@ -101,9 +107,9 @@ def _prepare_items(items: list[dict[str, str]] | None, current: Mapping[str, str
     if items is None:
         return None
     cleaned = [bill_amounts.clean_item(item) for item in items]
-    if not cleaned:
-        raise ValueError("A bill needs at least one line item.")
     old = _current_items(current)
+    if not cleaned and old:
+        raise ValueError("A bill needs at least one line item.")
     if len(old) == len(cleaned) and all(_same_item(o, n) for o, n in zip(old, cleaned, strict=True)):
         return None
     return cleaned
@@ -154,6 +160,67 @@ def _log_edits(processed_dir: Path, rows: list[dict[str, str]]) -> None:
         writer.writerows(rows)
 
 
+@dataclass(frozen=True)
+class PreparedEdit:
+    """A validated correction, ready to be written."""
+
+    updated: dict[str, str]  # the whole record after the change, with its new record_hash
+    cleaned: dict[str, str]  # only the fields that changed, in their stored form
+    items: list[dict[str, Any]] | None  # the new line items, or None when they are unchanged
+    money_changed: bool  # amounts, place of supply or items changed, so the consistency rules were applied
+    new_hash: str
+
+
+def prepare_edit(
+    current: Mapping[str, str],
+    changes: Mapping[str, str],
+    items: list[dict[str, str]] | None = None,
+    *,
+    taken_hashes: Collection[str] = (),
+    editable: Iterable[str] = EDITABLE_FIELDS,
+) -> PreparedEdit | None:
+    """Validate a correction to one bill record without writing anything. None when nothing changes.
+
+    `taken_hashes` are the record hashes already in use, so a correction cannot duplicate another bill.
+    Raises ValueError for a value that is not acceptable or amounts that would be inconsistent.
+    """
+    unknown = set(changes) - set(editable)
+    if unknown:
+        raise ValueError(f"These details cannot be edited: {', '.join(sorted(unknown))}")
+
+    cleaned = {field: _clean_value(field, value) for field, value in changes.items()}
+    cleaned = {f: v for f, v in cleaned.items() if not _unchanged(f, v, current.get(f, ""))}
+
+    new_items = _prepare_items(items, current)
+    if new_items is not None and "taxable_value" not in cleaned:
+        from_items = bill_amounts.money(round(sum(item["taxable_value"] for item in new_items), 2))
+        if not _unchanged("taxable_value", from_items, current.get("taxable_value", "")):
+            cleaned["taxable_value"] = from_items
+    if not cleaned and new_items is None:
+        return None
+
+    updated = {**current, **cleaned}
+    money_changed = new_items is not None or any(field in MONEY_FIELDS for field in cleaned)
+    if money_changed:
+        origin = bill_amounts.origin_state(
+            updated["supply_direction"], updated["client_gstin"], updated["counterparty_gstin"]
+        )
+        if new_items is not None:
+            inter_state = bill_amounts.is_inter_state(updated.get("pos_state_code", ""), origin)
+            merged = _merge_items(_current_items(current), new_items, inter_state=inter_state)
+            updated["items_json"] = json.dumps(merged, ensure_ascii=False)
+        _check_amounts(updated, origin)
+
+    new_hash = make_hash(
+        updated["client_gstin"], updated["supply_direction"],
+        updated["counterparty_gstin"], updated["invoice_no"], updated["return_period"],
+    )
+    if new_hash != current.get("record_hash") and new_hash in taken_hashes:
+        raise ValueError("Another bill with the same GSTIN and invoice number already exists for this period.")
+    updated["record_hash"] = new_hash
+    return PreparedEdit(updated, cleaned, new_items, money_changed, new_hash)
+
+
 def update_bill(
     period: str,
     record_hash: str,
@@ -194,43 +261,14 @@ def update_bill(
             raise ValueError("The bill could not be found in the processed bills.")
         current = {str(k): str(v) for k, v in canonical.loc[in_canonical].iloc[0].items()}
 
-        cleaned = {field: _clean_value(field, value) for field, value in changes.items()}
-        cleaned = {f: v for f, v in cleaned.items() if not _unchanged(f, v, current.get(f, ""))}
-
-        new_items = _prepare_items(items, current)
-        if new_items is not None and "taxable_value" not in cleaned:
-            from_items = bill_amounts.money(round(sum(item["taxable_value"] for item in new_items), 2))
-            if not _unchanged("taxable_value", from_items, current.get("taxable_value", "")):
-                cleaned["taxable_value"] = from_items
-        if not cleaned and new_items is None:
+        prepared = prepare_edit(current, changes, items, taken_hashes=set(canonical["record_hash"]))
+        if prepared is None:
             return record_hash
-
-        updated = {**current, **cleaned}
-        return_period = current["return_period"]
-        money_changed = new_items is not None or any(field in MONEY_FIELDS for field in cleaned)
-        if money_changed:
-            origin = bill_amounts.origin_state(
-                current["supply_direction"], current["client_gstin"], updated["counterparty_gstin"]
-            )
-            if new_items is not None:
-                inter_state = bill_amounts.is_inter_state(updated.get("pos_state_code", ""), origin)
-                merged = _merge_items(_current_items(current), new_items, inter_state=inter_state)
-                updated["items_json"] = json.dumps(merged, ensure_ascii=False)
-            _check_amounts(updated, origin)
-
-        new_hash = make_hash(
-            current["client_gstin"], current["supply_direction"],
-            updated["counterparty_gstin"], updated["invoice_no"], return_period,
-        )
-        if new_hash != record_hash and (canonical["record_hash"] == new_hash).any():
-            raise ValueError(
-                "Another bill with the same GSTIN and invoice number already exists for this period."
-            )
-        updated["record_hash"] = new_hash
+        updated, cleaned, new_items = prepared.updated, prepared.cleaned, prepared.items
+        new_hash, return_period = prepared.new_hash, current["return_period"]
         updated["review_notes"] = refresh_notes(
-            current.get("review_notes", ""), updated, return_period, include_amounts=money_changed
+            current.get("review_notes", ""), updated, return_period, include_amounts=prepared.money_changed
         )
-
         columns = (*cleaned, "record_hash", "review_notes", *(("items_json",) if new_items is not None else ()))
         for frame, mask, path in ((canonical, in_canonical, canonical_file), (queue, in_queue, queue_file)):
             if "review_notes" not in frame.columns:

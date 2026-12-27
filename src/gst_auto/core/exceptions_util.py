@@ -75,6 +75,11 @@ def resolve_intake_exceptions(exceptions_dir: Path, source_file: str, clean_hash
     return _drop_rows(exceptions_dir / INTAKE_EXCEPTIONS, stale)
 
 
+def drop_intake_exception(exceptions_dir: Path, record_hash: str) -> bool:
+    """Remove one held bill. The file goes when it was the last one, so it stops blocking the period."""
+    return _drop_rows(exceptions_dir / INTAKE_EXCEPTIONS, lambda df: df["record_hash"] == record_hash)
+
+
 def record_intake_failure(exceptions_dir: Path, source_file: str, error: str) -> None:
     exceptions_dir.mkdir(parents=True, exist_ok=True)
     path = exceptions_dir / INTAKE_FAILURES

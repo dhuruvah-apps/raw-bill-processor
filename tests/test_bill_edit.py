@@ -274,6 +274,11 @@ def test_bad_items_are_refused(consistent: Path) -> None:
         bill_edit.update_bill("11-2026", _consistent_hash(), {}, items=[{"item_description": "", "taxable_value": "5"}])
 
 
+def test_a_bill_without_stored_items_can_be_saved_with_none(processed: Path) -> None:
+    # The forms always send the item list; an empty list for a bill that has none is not a change.
+    assert bill_edit.prepare_edit({"items_json": "[]", "record_hash": "h"}, {}, items=[]) is None
+
+
 def test_items_that_break_the_total_are_refused(consistent: Path) -> None:
     items = [{"item_description": "Widget", "taxable_value": "1500", "tax_rate": "18"}]
 

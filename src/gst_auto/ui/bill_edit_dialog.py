@@ -5,6 +5,7 @@ import json
 from typing import TYPE_CHECKING
 
 from PySide6.QtWidgets import (
+    QComboBox,
     QDialog,
     QDialogButtonBox,
     QFormLayout,
@@ -76,11 +77,14 @@ class BillEditDialog(QDialog):
         language: str,
         save: Callable[[dict[str, str], list[dict[str, str]]], None],
         parent: QWidget | None = None,
+        *,
+        held: bool = False,
     ) -> None:
         super().__init__(parent)
         self.row = row
         self.language = language
         self._save = save
+        self._held = held
         self._total_recalculated = False
         self.setWindowTitle(text("edit_bill_title", language))
         self.resize(780, 560)
@@ -88,14 +92,14 @@ class BillEditDialog(QDialog):
         layout = QVBoxLayout(self)
         notes = [note for note in row.get("review_notes", "").split(NOTE_SEPARATOR) if note]
         if notes:
-            heading = QLabel(text("review_notes", language) + ":\n" + "\n".join(notes))
+            heading = QLabel(text("held_reasons" if held else "review_notes", language) + ":\n" + "\n".join(notes))
             heading.setWordWrap(True)
             heading.setStyleSheet("background: #fff4ce; border: 1px solid #e0b000; padding: 6px;")
             layout.addWidget(heading)
 
         self.inputs: dict[str, QLineEdit] = {}
         tabs = QTabWidget()
-        tabs.addTab(self._form_tab(DETAIL_FIELDS), text("tab_details", language))
+        tabs.addTab(self._form_tab(DETAIL_FIELDS, with_direction=held), text("tab_details", language))
         tabs.addTab(self._form_tab(AMOUNT_FIELDS), text("tab_amounts", language))
         tabs.addTab(self._items_tab(), text("tab_items", language))
         layout.addWidget(tabs, 1)
@@ -110,9 +114,15 @@ class BillEditDialog(QDialog):
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
 
-    def _form_tab(self, fields: list[tuple[str, str]]) -> QWidget:
+    def _form_tab(self, fields: list[tuple[str, str]], *, with_direction: bool = False) -> QWidget:
         tab = QWidget()
         form = QFormLayout(tab)
+        if with_direction:
+            # Blank when the direction could not be worked out, so the operator has to choose it.
+            self.direction_combo = QComboBox()
+            self.direction_combo.addItems(["", "SALES", "PURCHASE"])
+            self.direction_combo.setCurrentText(self.row.get("supply_direction", ""))
+            form.addRow(text("direction", self.language), self.direction_combo)
         for field, label_key in fields:
             self.inputs[field] = QLineEdit(self.row.get(field, ""))
             form.addRow(text(label_key, self.language), self.inputs[field])
@@ -160,7 +170,10 @@ class BillEditDialog(QDialog):
             self.items_table.removeRow(index)
 
     def values(self) -> dict[str, str]:
-        return {field: widget.text().strip() for field, widget in self.inputs.items()}
+        values = {field: widget.text().strip() for field, widget in self.inputs.items()}
+        if self._held and self.direction_combo.currentText():
+            values["supply_direction"] = self.direction_combo.currentText()
+        return values
 
     def items(self) -> list[dict[str, str]]:
         """The line items as typed; completely empty rows are ignored."""
