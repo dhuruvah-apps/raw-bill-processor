@@ -11,8 +11,21 @@ GST_Clients\<code>_<GSTIN>\<financial year>\<period>\01_Raw_Uploads\
 Gemini extracts invoice fields and line items from handwritten or printed bills. Before a photo or scan is
 sent, it is cleaned up automatically: turned upright using its camera orientation, straightened if tilted,
 contrast-boosted and shrunk to at most 2400 pixels on its longest side. Your original file is never altered
-(it is archived as uploaded). Deterministic enrichment
-then fills in:
+(it is archived as uploaded).
+
+Files do not have to be one bill per page:
+
+- **One invoice over several pages** (PDF or multi-page TIFF): the pages are joined into a single record,
+  with the line items combined and the totals taken from the page that shows them.
+- **Several bills on one page or in one file**: each bill becomes its own record.
+- **Pages with no bill** (terms and conditions, a cover sheet) are ignored. A file in which no bill is found
+  at all is moved to `03_Exceptions` as `FAILED_<name>` so it is not silently lost; use **Retry Failed**
+  after fixing it.
+
+A bill photographed as two separate image files is not joined (each file is read on its own); scan it as one
+PDF or TIFF instead.
+
+Deterministic enrichment then fills in:
 
 - state codes, from the GSTIN;
 - HSN/SAC, from item descriptions;

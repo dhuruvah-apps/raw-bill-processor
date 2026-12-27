@@ -1,12 +1,14 @@
 """Tests for gst_auto.pipeline.intake: pure helpers and process_single_file on a temp workspace."""
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NoReturn
 
 import numpy as np
 import pandas as pd
+import pymupdf
 import pytest
 from PIL import Image
 
@@ -629,3 +631,100 @@ def test_sweep_existing_backlog_processes_all_clients(workspace: Workspace, peri
 
     assert (period.archive / "sales_nov.csv").exists()
     assert period.canonical()["invoice_no"].tolist() == ["INV-1"]
+
+
+# ---------- multi-page and multi-bill documents ----------
+def gemini_bill(number: str, **overrides: object) -> dict[str, Any]:
+    bill: dict[str, Any] = {
+        "voucher_type": "INV", "seller_gstin": VENDOR_GSTIN, "buyer_gstin": CLIENT_GSTIN,
+        "supply_direction": "PURCHASE", "invoice_no": number, "invoice_date": "2026-11-07",
+        "pos_state_code": "33", "place_of_supply_printed": True, "is_continuation": False,
+        "items": [{"item_description": "Widget", "taxable_value": 1000, "tax_rate": 18}],
+        "taxable_value": 1000, "cgst": 90, "sgst": 90, "igst": 0, "cess": 0, "grand_total": 1180,
+    }
+    bill.update(overrides)
+    return bill
+
+
+def make_pdf(path: Path, *page_texts: str) -> Path:
+    with pymupdf.open() as document:
+        for page_text in page_texts:
+            document.new_page().insert_text((72, 72), f"{page_text} " + "filler text " * 12)
+        document.save(str(path))
+    return path
+
+
+def answer_by_page(monkeypatch: pytest.MonkeyPatch, answers: dict[str, list[dict[str, Any]]]) -> list[str]:
+    """Fake Gemini: replies with the invoices registered for the page marker found in the page text."""
+    labels: list[str] = []
+
+    def fake_gemini(**kw: object) -> dict[str, Any]:
+        text = str(kw["text_payload"])
+        labels.append(str(kw.get("page_label", "")))
+        marker = next(name for name in answers if name in text)
+        return {"invoices": answers[marker]}
+
+    monkeypatch.setattr(intake, "call_gemini_with_retry", fake_gemini)
+    return labels
+
+
+def test_invoice_running_over_pdf_pages_becomes_one_row(period: Period, monkeypatch: pytest.MonkeyPatch) -> None:
+    labels = answer_by_page(monkeypatch, {
+        "PAGE-ONE": [gemini_bill("A-1", items=[{"item_description": "Widget", "taxable_value": 600, "tax_rate": 18}],
+                                 taxable_value=None, cgst=None, sgst=None, grand_total=None)],
+        "PAGE-TWO": [gemini_bill("", is_continuation=True, invoice_date="", seller_gstin="", buyer_gstin="",
+                                 items=[{"item_description": "Gadget", "taxable_value": 400, "tax_rate": 18}])],
+        "PAGE-TERMS": [],
+    })
+    path = make_pdf(period.raw / "purchase_a1.pdf", "PAGE-ONE", "PAGE-TWO", "PAGE-TERMS")
+
+    intake.process_single_file(path)
+
+    assert labels == ["page 1 of 3", "page 2 of 3", "page 3 of 3"]
+    canon = period.canonical()
+    assert canon["invoice_no"].tolist() == ["A-1"]
+    assert (canon.iloc[0]["taxable_value"], canon.iloc[0]["grand_total"]) == ("1000.0", "1180.0")
+    items = json.loads(canon.iloc[0]["items_json"])
+    assert [item["item_description"] for item in items] == ["Widget", "Gadget"]
+    assert (period.archive / "purchase_a1.pdf").exists()
+
+
+def test_pdf_pages_with_different_bills_give_one_row_each(period: Period, monkeypatch: pytest.MonkeyPatch) -> None:
+    answer_by_page(monkeypatch, {
+        "PAGE-ONE": [gemini_bill("A-1")],
+        "PAGE-TWO": [gemini_bill("B-7"), gemini_bill("B-8")],
+    })
+    path = make_pdf(period.raw / "purchase_batch.pdf", "PAGE-ONE", "PAGE-TWO")
+
+    intake.process_single_file(path)
+
+    assert period.canonical()["invoice_no"].tolist() == ["A-1", "B-7", "B-8"]
+
+
+def test_single_image_holding_two_bills_gives_two_rows(period: Period, monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[dict[str, Any]] = []
+
+    def fake_gemini(**kw: object) -> dict[str, Any]:
+        calls.append(dict(kw))
+        return {"invoices": [gemini_bill("R-1"), gemini_bill("R-2")]}
+
+    monkeypatch.setattr(intake, "call_gemini_with_retry", fake_gemini)
+    path = period.raw / "purchase_receipts.png"
+    path.write_bytes(b"fake image")
+
+    intake.process_single_file(path)
+
+    assert calls == [{"image_path": path}]  # a lone image gets no page hint
+    assert period.canonical()["invoice_no"].tolist() == ["R-1", "R-2"]
+
+
+def test_file_without_any_bill_is_quarantined_not_silently_archived(
+    period: Period, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    answer_by_page(monkeypatch, {"PAGE-TERMS": []})
+    path = make_pdf(period.raw / "purchase_terms.pdf", "PAGE-TERMS")
+
+    intake.process_single_file(path)
+
+    assert (period.exceptions / "FAILED_purchase_terms.pdf").exists()
+    assert not (period.processed / "canonical_ready.csv").exists()

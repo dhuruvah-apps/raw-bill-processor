@@ -22,6 +22,7 @@ from gst_auto.core.exceptions_util import clear_intake_failure, record_intake_fa
 from gst_auto.core.log_config import setup_logging
 from gst_auto.core.workspace import CLIENTS_DIR
 from gst_auto.pipeline.image_prep import prepare_image
+from gst_auto.pipeline.invoice_pages import as_invoice_list, merge_pages
 
 # ================= CONFIGURATION =================
 BASE_DIR = CLIENTS_DIR
@@ -83,9 +84,14 @@ HEADER_MAP = {
     "invoice value": "grand_total",
 }
 
-GST_SCHEMA = {
+INVOICE_SCHEMA = {
     "type": "OBJECT",
     "properties": {
+        "is_continuation": {
+            "type": "BOOLEAN",
+            "description": "True when this is the continuation of the previous page's invoice: it has no "
+                           "invoice header of its own, only more line items and/or the totals",
+        },
         "voucher_type": {"type": "STRING", "description": "INV, CRN, or DBN"},
         "seller_gstin": {"type": "STRING", "description": "15-digit GSTIN of the supplier/issuer"},
         "buyer_gstin": {"type": "STRING", "description": "15-digit GSTIN of the recipient/billed-to party"},
@@ -127,11 +133,32 @@ GST_SCHEMA = {
             },
         },
     },
-    "required": ["invoice_no", "invoice_date", "items"],
+    "required": ["invoice_no", "invoice_date", "items", "is_continuation"],
+}
+
+# The model returns every invoice it sees: a page can hold several bills, and an invoice can run over pages.
+GST_SCHEMA = {
+    "type": "OBJECT",
+    "properties": {
+        "invoices": {
+            "type": "ARRAY",
+            "description": "Every separate bill/invoice on this page, in reading order. Empty if the page "
+                           "has no bill on it (blank page, terms and conditions, cover sheet).",
+            "items": INVOICE_SCHEMA,
+        },
+    },
+    "required": ["invoices"],
 }
 
 EXTRACTION_PROMPT = """
-Extract Indian GST invoice/receipt fields accurately from this document.
+Extract Indian GST invoice/receipt fields accurately from this document page.
+- Return one entry in `invoices` for each separate bill on the page. Never merge two different bills, and
+  never split one bill into several entries. Return an empty list when the page has no bill on it.
+- A bill may continue from the previous page or onto the next ('Page 2 of 3', items table continuing, totals
+  on the last page). For a page that continues the previous page's bill, set is_continuation to true, leave
+  the header fields (invoice_no, invoice_date, GSTINs, names) empty unless printed on this page, and list only
+  the items visible on this page. For a bill that is cut off at the bottom of the page, return what is visible.
+- invoice_no and invoice_date: copy them exactly as printed. Leave them empty when not visible on this page.
 - voucher_type: 'INV' for Tax Invoice/Bill, 'CRN' for Credit Note, 'DBN' for Debit Note.
 - seller_gstin: 15-character GSTIN of the vendor/supplier issuing the bill (empty string if absent).
 - buyer_gstin: 15-character GSTIN of the customer/recipient being billed (empty string if B2C).
@@ -160,8 +187,16 @@ def get_ai_client() -> genai.Client:
     return _ai_client
 
 
-def call_gemini_with_retry(image_path: Path | None = None, text_payload: str | None = None, retries: int = 3) -> dict[str, Any]:
-    contents: list[types.PartUnionDict] = [EXTRACTION_PROMPT]
+def call_gemini_with_retry(
+    image_path: Path | None = None,
+    text_payload: str | None = None,
+    retries: int = 3,
+    page_label: str = "",
+) -> dict[str, Any]:
+    """Read one page or image. The result is ``{"invoices": [...]}``; `page_label` ("page 2 of 3") helps the
+    model recognise a continuation page."""
+    prompt = EXTRACTION_PROMPT + (f"\nThis is {page_label} of a multi-page document.\n" if page_label else "")
+    contents: list[types.PartUnionDict] = [prompt]
     img: Image.Image | None = None
     if image_path:
         with Image.open(image_path) as source:
@@ -208,42 +243,61 @@ def extract_from_file(file_path: Path) -> pd.DataFrame:
         return pd.read_excel(file_path, engine=engine)
 
     if ext == ".pdf":
-        rows: list[dict[str, Any]] = []
+        pages: list[list[dict[str, Any]]] = []
         with pymupdf.open(file_path) as doc:
             for page_idx, page in enumerate(doc):
+                label = _page_label(page_idx, len(doc))
                 text = page.get_text().strip()
                 if len(text) > 50:
-                    data = call_gemini_with_retry(text_payload=text)
+                    data = call_gemini_with_retry(text_payload=text, page_label=label)
                 else:
                     pix = page.get_pixmap(dpi=250)
                     tmp_img = file_path.parent / f".tmp_{file_path.stem}_p{page_idx}.png"
                     pix.save(str(tmp_img))
                     try:
-                        data = call_gemini_with_retry(image_path=tmp_img)
+                        data = call_gemini_with_retry(image_path=tmp_img, page_label=label)
                     finally:
                         if tmp_img.exists():
                             tmp_img.unlink()
-                rows.append(data)
-        return pd.DataFrame(rows)
+                pages.append(as_invoice_list(data))
+        return _invoices_frame(pages)
 
     if ext in IMAGE_EXTS and ext not in {".tif", ".tiff"}:
         data = call_gemini_with_retry(image_path=file_path)
-        return pd.DataFrame([data])
+        return _invoices_frame([as_invoice_list(data)])
 
     if ext in {".tif", ".tiff"}:
-        tiff_rows: list[dict[str, Any]] = []
+        tiff_pages: list[list[dict[str, Any]]] = []
         with Image.open(file_path) as img:
-            for frame_idx in range(getattr(img, "n_frames", 1)):
+            frames = getattr(img, "n_frames", 1)
+            for frame_idx in range(frames):
                 img.seek(frame_idx)
                 tmp_img = file_path.parent / f".tmp_{file_path.stem}_p{frame_idx}.png"
                 img.convert("RGB").save(tmp_img)
                 try:
-                    tiff_rows.append(call_gemini_with_retry(image_path=tmp_img))
+                    data = call_gemini_with_retry(
+                        image_path=tmp_img, page_label=_page_label(frame_idx, frames)
+                    )
+                    tiff_pages.append(as_invoice_list(data))
                 finally:
                     tmp_img.unlink(missing_ok=True)
-        return pd.DataFrame(tiff_rows)
+        return _invoices_frame(tiff_pages)
 
     raise ValueError(f"Unsupported extension: {ext}")
+
+
+def _page_label(index: int, total: int) -> str:
+    """Hint for the model on multi-page files; empty for a single page."""
+    return f"page {index + 1} of {total}" if total > 1 else ""
+
+
+def _invoices_frame(pages: list[list[dict[str, Any]]]) -> pd.DataFrame:
+    """One row per invoice, joining the pages of an invoice that runs over several pages."""
+    invoices = merge_pages(pages)
+    found = sum(len(page) for page in pages)
+    if len(pages) > 1:
+        print(f"  -> {len(pages)} pages: {found} invoice part(s) joined into {len(invoices)} invoice(s)")
+    return pd.DataFrame(invoices)
 
 def classify_direction_and_counterparty(row: pd.Series[Any], file_hint: str) -> tuple[str, str]:
     def clean_gstin(val: object) -> str:
@@ -488,6 +542,8 @@ def process_single_file(file_path: Path) -> None:
     print(f"[Processing] {client_gstin} | {return_period} | {file_path.name}")
     try:
         df = extract_from_file(file_path)
+        if df.empty:
+            raise ValueError("No invoice was found in this file.")
         df.columns = [HEADER_MAP.get(str(c).strip().lower(), str(c).strip().lower()) for c in df.columns]
 
         df["client_gstin"] = client_gstin
