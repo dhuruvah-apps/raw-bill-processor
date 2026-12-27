@@ -5,6 +5,12 @@ by [git-cliff](https://git-cliff.org); do not edit it by hand.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.5.1] - 2026-12-27
+
+### Added
+
+- **image-prep:** Implement image preparation for bill photos with orientation correction and contrast enhancement
+
 ## [0.5.0] - 2026-12-22
 
 ### Added
@@ -37,6 +43,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - **secrets:** Implement Phase secrets loading and configuration
 - **tally-export:** Implement Tally Prime XML export functionality
 
+[0.5.1]: https://github.com/jaganathanb/raw-bill-processor/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/jaganathanb/raw-bill-processor/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/jaganathanb/raw-bill-processor/compare/v0.3.2...v0.4.0
 [0.3.2]: https://github.com/jaganathanb/raw-bill-processor/compare/v0.1.0...v0.3.2
