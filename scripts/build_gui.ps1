@@ -42,41 +42,24 @@ function Resolve-Wix {
 }
 
 Write-Host "Building RawBillProcessor.exe..." -ForegroundColor Green
-if (-not (Get-Command npm.cmd -ErrorAction SilentlyContinue)) {
-    throw "Node.js/npm is required to convert the Dhuruvah Apps SVG logo."
-}
-$SharpRoot = (& npm.cmd root --global).Trim()
-$SharpModule = Join-Path $SharpRoot "sharp-cli\node_modules\sharp"
-if (-not (Test-Path $SharpModule)) {
-    npm.cmd install --global sharp-cli
-    if ($LASTEXITCODE -ne 0) {
-        throw "Unable to install the Sharp SVG conversion CLI."
+# The logo PNG and ICO are committed assets, so the build needs no Node.js or image conversion.
+foreach ($Asset in @("packaging\dhuruvah_apps_logo.png", "packaging\DhuruvahApps.ico")) {
+    if (-not (Test-Path -LiteralPath (Join-Path $Root $Asset))) {
+        throw "Missing logo asset $Asset. Restore it from git."
     }
-    $SharpRoot = (& npm.cmd root --global).Trim()
-    $SharpModule = Join-Path $SharpRoot "sharp-cli\node_modules\sharp"
-}
-$SvgPath = (Join-Path $Root "packaging\dhuruvah_apps_logo.svg").Replace("\", "/")
-$PngPath = (Join-Path $Root "packaging\dhuruvah_apps_logo.png").Replace("\", "/")
-$SharpModuleJs = $SharpModule.Replace("\", "/")
-$NodeScript = "const sharp=require('$SharpModuleJs');sharp('$SvgPath').resize(256,256,{fit:'contain',background:{r:0,g:0,b:0,alpha:0}}).png().toFile('$PngPath')"
-node.exe -e $NodeScript
-if ($LASTEXITCODE -ne 0) {
-    throw "SVG logo conversion failed with exit code $LASTEXITCODE."
-}
-poetry run python "packaging\create_logo.py"
-if ($LASTEXITCODE -ne 0) {
-    throw "Logo conversion failed with exit code $LASTEXITCODE."
 }
 poetry run pyinstaller --clean --noconfirm "packaging\RawBillProcessor.spec"
 if ($LASTEXITCODE -ne 0) {
     throw "PyInstaller failed with exit code $LASTEXITCODE."
 }
 
-$ExePath = Join-Path $Root "dist\RawBillProcessor.exe"
+$AppDir = Join-Path $Root "dist\RawBillProcessor"
+$ExePath = Join-Path $AppDir "RawBillProcessor.exe"
 if (-not (Test-Path $ExePath)) {
     throw "Build did not create $ExePath."
 }
-Write-Host ("RawBillProcessor.exe is {0} MB" -f [math]::Round((Get-Item -LiteralPath $ExePath).Length / 1MB, 1)) -ForegroundColor Green
+$AppFiles = Get-ChildItem -LiteralPath $AppDir -Recurse -File
+Write-Host ("Program folder: {0} MB in {1} files" -f [math]::Round(($AppFiles | Measure-Object Length -Sum).Sum / 1MB, 1), $AppFiles.Count) -ForegroundColor Green
 
 # A trimmed or otherwise broken bundle passes every ordinary test, so run the packaged exe's own self-check
 # (no network or API keys needed) and stop here rather than build an installer from it.
@@ -98,8 +81,6 @@ $LicenseLines = Get-Content -LiteralPath (Join-Path $Root "LICENSE") | ForEach-O
 }
 $LicenseRtf = "{\rtf1\ansi\deff0{\fonttbl{\f0\fmodern Consolas;}}\f0\fs18`r`n" + ($LicenseLines -join "\par`r`n") + "\par}"
 [System.IO.File]::WriteAllText((Join-Path $Root "dist\License.rtf"), $LicenseRtf, [System.Text.Encoding]::ASCII)
-$Hash = Get-FileHash -LiteralPath $ExePath -Algorithm SHA256
-$HashRows = @("$($Hash.Hash)  RawBillProcessor.exe")
 
 if ($SelfSignedCert) {
     $Cert = Get-ChildItem Cert:\CurrentUser\My -ErrorAction SilentlyContinue |
@@ -135,8 +116,6 @@ if ($SelfSignedCert -or $env:CODE_SIGN_CERT_THUMBPRINT) {
         throw "Code signing failed: $($Signature.StatusMessage)"
     }
     Write-Host "[OK] Signed $ExePath" -ForegroundColor Green
-    $Hash = Get-FileHash -LiteralPath $ExePath -Algorithm SHA256
-    $HashRows = @("$($Hash.Hash)  RawBillProcessor.exe")
 }
 
 $WixExe = Resolve-Wix
@@ -146,7 +125,7 @@ if ($LASTEXITCODE -ne 0) {
 }
 
 $InstallerPath = Join-Path $Root "dist\RawBillProcessor-$Version.msi"
-& $WixExe build "-arch" "x64" "-ext" "WixToolset.UI.wixext" "-d" "Version=$Version" "-b" (Join-Path $Root "dist") `
+& $WixExe build "-arch" "x64" "-ext" "WixToolset.UI.wixext" "-d" "Version=$Version" "-d" "AppDir=$AppDir" "-b" (Join-Path $Root "dist") `
     "-b" (Join-Path $Root "packaging") `
     "-out" $InstallerPath (Join-Path $Root "packaging\RawBillProcessor.wxs")
 if ($LASTEXITCODE -ne 0) {
@@ -173,13 +152,15 @@ if ($SelfSignedCert -or $env:CODE_SIGN_CERT_THUMBPRINT) {
 }
 
 $InstallerHash = Get-FileHash -LiteralPath $InstallerPath -Algorithm SHA256
-$HashRows += "$($InstallerHash.Hash)  RawBillProcessor-$Version.msi"
-$HashRows | Set-Content -LiteralPath (Join-Path $Root "dist\SHA256SUMS.txt") -Encoding ASCII
+$ReleaseSums = Join-Path $Root "dist\SHA256SUMS.txt"
+"$($InstallerHash.Hash)  RawBillProcessor-$Version.msi" | Set-Content -LiteralPath $ReleaseSums -Encoding ASCII
 
+# The release ZIP carries the installer only (it holds the whole program). The MSI's payload is already
+# compressed, so the ZIP stores it as is: less work, same size.
 $ReleaseZip = Join-Path $Root "dist\RawBillProcessor-$Version.zip"
-Compress-Archive -LiteralPath $ExePath, $InstallerPath, (Join-Path $Root "dist\.env.example"), (Join-Path $Root "dist\SHA256SUMS.txt") `
-    -DestinationPath $ReleaseZip -Force
-Write-Host "`n[OK] Built $ExePath" -ForegroundColor Green
+Compress-Archive -LiteralPath $InstallerPath, (Join-Path $Root "dist\.env.example"), $ReleaseSums `
+    -DestinationPath $ReleaseZip -CompressionLevel NoCompression -Force
+Write-Host "`n[OK] Built program folder: $AppDir" -ForegroundColor Green
 Write-Host "[OK] Built installer: $InstallerPath" -ForegroundColor Green
-Write-Host "[OK] Release ZIP: $ReleaseZip" -ForegroundColor Green
+Write-Host ("[OK] Release ZIP ({0} MB, installer and checksum only): {1}" -f [math]::Round((Get-Item -LiteralPath $ReleaseZip).Length / 1MB, 1), $ReleaseZip) -ForegroundColor Green
 Write-Host "Install RawBillProcessor-$Version.msi. On first launch, enter the Gemini and Gmail settings from Settings > Application Settings."

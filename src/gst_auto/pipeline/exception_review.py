@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import csv
 import shutil
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -20,11 +20,12 @@ from typing import TYPE_CHECKING
 import pandas as pd
 
 from gst_auto.core import exceptions_util
-from gst_auto.pipeline import bill_amounts, bill_edit, bill_review, intake
+from gst_auto.models import Bill, HeldBill
+from gst_auto.pipeline import bill_edit, bill_review, intake
 from gst_auto.pipeline.bill_checks import NOTE_SEPARATOR, review_notes
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Mapping, Sequence
 
 EXCEPTIONS_DIR = "03_Exceptions"
 PROCESSED_DIR = "02_Processed"
@@ -35,7 +36,6 @@ ACTION_COLUMNS = [
 ]
 DISCARDED_FILES_DIR = "discarded"
 NAN_LIKE = {"nan", "nat", "none", "null"}
-AMOUNT_COLUMNS = ("taxable_value", "cgst", "sgst", "igst", "cess", "grand_total")
 
 REASON_TEXT = {
     "AMBIGUOUS_SUPPLY_DIRECTION": "Could not tell whether this is a sale or a purchase",
@@ -64,22 +64,21 @@ def explain_reasons(reasons: str) -> str:
 
 
 # ---------- listing ----------
-def list_exceptions(period: str) -> list[dict[str, str]]:
-    """Every held bill for the period, with ``client_code``, ``period_dir`` and a readable ``reason_text``."""
-    rows: list[dict[str, str]] = []
+def list_exceptions(period: str) -> list[HeldBill]:
+    """Every held bill for the period, with where it is held and why, in plain language."""
+    held: list[HeldBill] = []
     for code, _, period_dir in bill_review.client_periods(period):
         path = period_dir / EXCEPTIONS_DIR / exceptions_util.INTAKE_EXCEPTIONS
         if not path.exists():
             continue
         for _, record in pd.read_csv(path, dtype=str, keep_default_na=False).iterrows():
             row = {str(key): _clean(value) for key, value in record.items()}
-            row.update(
-                client_code=code,
-                period_dir=str(period_dir),
-                reason_text=explain_reasons(row.get("exception_reason", "")),
-            )
-            rows.append(row)
-    return rows
+            reason = row.get("exception_reason", "")
+            held.append(HeldBill(
+                bill=Bill.from_row(row), exception_reason=reason, reason_text=explain_reasons(reason),
+                client_code=code, period_dir=period_dir,
+            ))
+    return held
 
 
 def list_failed_files(period: str) -> list[dict[str, str]]:
@@ -106,30 +105,42 @@ def count_open(period: str) -> int:
     return len(list_exceptions(period)) + len(list_failed_files(period))
 
 
-def _locate(period: str, client_code: str, record_hash: str) -> tuple[Path, dict[str, str]]:
-    for row in list_exceptions(period):
-        if row["client_code"] == client_code and row.get("record_hash") == record_hash:
-            return Path(row["period_dir"]), row
+def _locate(period: str, client_code: str, record_hash: str) -> HeldBill:
+    for held in list_exceptions(period):
+        if held.client_code == client_code and held.record_hash == record_hash:
+            return held
     raise ValueError("The held bill could not be found. It may already have been handled.")
 
 
-def _log_action(period_dir: Path, operator: str, action: str, row: Mapping[str, str], **extra: str) -> None:
+def _log_action(
+    period_dir: Path, operator: str, action: str, *, client_code: str, record_hash: str = "", new_hash: str = "",
+    invoice_no: str = "", party: str = "", total: str = "", original_reason: str = "", note: str = "",
+) -> None:
     exceptions_dir = period_dir / EXCEPTIONS_DIR
     exceptions_dir.mkdir(parents=True, exist_ok=True)
     log = exceptions_dir / ACTION_LOG
     is_new = not log.exists()
     entry = {
         "acted_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"), "operator": operator, "action": action,
-        "client_code": row.get("client_code", ""), "record_hash": row.get("record_hash", ""), "new_hash": "",
-        "invoice_no": row.get("invoice_no", ""), "party": row.get("counterparty_name", ""),
-        "total": row.get("grand_total", ""), "original_reason": row.get("exception_reason", ""), "note": "",
+        "client_code": client_code, "record_hash": record_hash, "new_hash": new_hash, "invoice_no": invoice_no,
+        "party": party, "total": total, "original_reason": original_reason, "note": note,
     }
-    entry.update(extra)
     with open(log, "a", newline="", encoding="utf-8") as handle:
         writer = csv.DictWriter(handle, fieldnames=ACTION_COLUMNS)
         if is_new:
             writer.writeheader()
         writer.writerow(entry)
+
+
+def _log_bill(
+    period_dir: Path, operator: str, action: str, bill: Bill, *, client_code: str, original_reason: str,
+    new_hash: str = "", note: str = "",
+) -> None:
+    _log_action(
+        period_dir, operator, action, client_code=client_code, record_hash=bill.record_hash, new_hash=new_hash,
+        invoice_no=bill.invoice_no, party=bill.counterparty_name, total=bill.to_row()["grand_total"],
+        original_reason=original_reason, note=note,
+    )
 
 
 # ---------- checking a corrected bill ----------
@@ -141,12 +152,15 @@ def _valid_date(value: str) -> bool:
     return True
 
 
-def _blocking_reasons(record: Mapping[str, str]) -> str:
+def _blocking_reasons(bill: Bill) -> str:
     """The reasons a freshly processed bill with these values would be held back (empty when it is fine)."""
-    row: dict[str, object] = dict(record)
-    for column in AMOUNT_COLUMNS:
-        row[column] = bill_amounts.parse_amount(record.get(column), column)
-    row["invoice_date"] = record["invoice_date"] if _valid_date(record.get("invoice_date", "")) else float("nan")
+    amounts = bill.amounts
+    row: dict[str, object] = {
+        **bill.to_row(),
+        "taxable_value": amounts.taxable_value, "cgst": amounts.cgst, "sgst": amounts.sgst,
+        "igst": amounts.igst, "cess": amounts.cess, "grand_total": amounts.grand_total,
+        "invoice_date": bill.invoice_date if _valid_date(bill.invoice_date) else float("nan"),
+    }
     return intake.validate_row(pd.Series(row))
 
 
@@ -156,11 +170,10 @@ def _canonical_hashes(canonical_file: Path) -> set[str]:
     return set(pd.read_csv(canonical_file, dtype=str, keep_default_na=False)["record_hash"])
 
 
-def _processed_row(record: Mapping[str, str], note: str) -> pd.DataFrame:
+def _processed_row(bill: Bill, note: str) -> pd.DataFrame:
     """A held bill in the shape of a processed bill, with `note` first among its review notes."""
-    final = {column: record.get(column, "") for column in intake.CANONICAL_COLUMNS}
-    notes = review_notes(record, record["return_period"])
-    final["review_notes"] = NOTE_SEPARATOR.join(part for part in (note, notes) if part)
+    final = bill.to_row(intake.CANONICAL_COLUMNS)
+    final["review_notes"] = NOTE_SEPARATOR.join(part for part in (note, review_notes(bill)) if part)
     return pd.DataFrame([final])
 
 
@@ -171,7 +184,7 @@ def release_exception(
     record_hash: str,
     changes: dict[str, str],
     operator: str = "",
-    items: list[dict[str, str]] | None = None,
+    items: Sequence[Mapping[str, str]] | None = None,
 ) -> str:
     """Correct a held bill and release it to the review queue. Returns its record hash.
 
@@ -179,15 +192,16 @@ def release_exception(
     set too. The bill must then pass every check a fresh bill would, otherwise ValueError lists what is still
     wrong and nothing changes. A bill that is for a different client cannot be released: move or discard it.
     """
-    period_dir, row = _locate(period, client_code, record_hash)
+    held = _locate(period, client_code, record_hash)
+    period_dir = held.period_dir
     canonical_file = period_dir / PROCESSED_DIR / "canonical_ready.csv"
     taken = _canonical_hashes(canonical_file)
 
     prepared = bill_edit.prepare_edit(
-        row, changes, items, taken_hashes=taken, editable=bill_edit.EXCEPTION_FIELDS
+        held.bill, changes, items, taken_hashes=taken, editable=bill_edit.EXCEPTION_FIELDS
     )
-    updated = prepared.updated if prepared else dict(row)
-    if updated["record_hash"] in taken:
+    updated = prepared.updated if prepared else held.bill
+    if updated.record_hash in taken:
         raise ValueError("This invoice is already in the processed bills for the period. Discard the held copy.")
 
     reasons = _blocking_reasons(updated)
@@ -196,16 +210,16 @@ def release_exception(
             "The bill still cannot be released:\n" + "\n".join(f"- {line}" for line in explain_reasons(reasons).split("; "))
         )
 
-    held_as = explain_reasons(row.get("exception_reason", ""))
-    note = f"[RELEASED] Was held back ({held_as}). Corrected and released by {operator or 'an operator'}."
+    note = f"[RELEASED] Was held back ({held.reason_text}). Corrected and released by {operator or 'an operator'}."
     canonical_file.parent.mkdir(parents=True, exist_ok=True)
     intake.append_deduplicated_csv(canonical_file, _processed_row(updated, note))
     exceptions_util.drop_intake_exception(period_dir / EXCEPTIONS_DIR, record_hash)
-    _log_action(
-        period_dir, operator, "RELEASED", row, new_hash=updated["record_hash"],
+    _log_bill(
+        period_dir, operator, "RELEASED", held.bill, client_code=client_code, original_reason=held.exception_reason,
+        new_hash=updated.record_hash,
         note="Changed: " + (", ".join(sorted(prepared.cleaned)) if prepared else "nothing"),
     )
-    return updated["record_hash"]
+    return updated.record_hash
 
 
 # ---------- discard ----------
@@ -217,9 +231,12 @@ def discard_exception(period: str, client_code: str, record_hash: str, reason: s
     reason = reason.strip()
     if not reason:
         raise ValueError("Enter a reason for discarding the bill.")
-    period_dir, row = _locate(period, client_code, record_hash)
-    exceptions_util.drop_intake_exception(period_dir / EXCEPTIONS_DIR, record_hash)
-    _log_action(period_dir, operator, "DISCARDED", row, note=reason)
+    held = _locate(period, client_code, record_hash)
+    exceptions_util.drop_intake_exception(held.period_dir / EXCEPTIONS_DIR, record_hash)
+    _log_bill(
+        held.period_dir, operator, "DISCARDED", held.bill, client_code=client_code,
+        original_reason=held.exception_reason, note=reason,
+    )
 
 
 # ---------- move to another client ----------
@@ -236,11 +253,11 @@ def move_targets(period: str) -> list[tuple[str, str]]:
     return [(code, gstin) for code, gstin, _ in bill_review.client_periods(period)]
 
 
-def suggest_target(period: str, row: Mapping[str, str]) -> str | None:
+def suggest_target(period: str, held: HeldBill) -> str | None:
     """The client whose GSTIN is printed on the bill (as seller or buyer), if it is another client."""
-    printed = {row.get("seller_gstin", "").upper(), row.get("buyer_gstin", "").upper()} - {""}
+    printed = {held.bill.seller_gstin.upper(), held.bill.buyer_gstin.upper()} - {""}
     for code, gstin in move_targets(period):
-        if code != row.get("client_code") and gstin in printed:
+        if code != held.client_code and gstin in printed:
             return code
     return None
 
@@ -275,13 +292,14 @@ def move_exception(period: str, client_code: str, record_hash: str, target_code:
     """
     if target_code == client_code:
         raise ValueError("Choose a different client to move the bill to.")
-    period_dir, row = _locate(period, client_code, record_hash)
+    held = _locate(period, client_code, record_hash)
+    period_dir, row = held.period_dir, held.bill
     targets = {code: (gstin, directory) for code, gstin, directory in bill_review.client_periods(period)}
     if target_code not in targets:
         raise ValueError("That client was not found in the master data.")
     target_gstin, target_dir = targets[target_code]
 
-    seller, buyer = row.get("seller_gstin", "").upper(), row.get("buyer_gstin", "").upper()
+    seller, buyer = row.seller_gstin.upper(), row.buyer_gstin.upper()
     if not (seller or buyer):
         raise ValueError(
             "This bill does not record the GSTINs printed on it, so it cannot be moved automatically. "
@@ -296,12 +314,14 @@ def move_exception(period: str, client_code: str, record_hash: str, target_code:
     direction, counterparty = intake.classify_direction_and_counterparty(
         pd.Series({"client_gstin": target_gstin, "seller_gstin": seller, "buyer_gstin": buyer}), ""
     )
-    moved = dict(row)
-    moved.update(client_gstin=target_gstin, supply_direction=direction, counterparty_gstin=counterparty)
-    party_name = row.get("buyer_name" if direction == "SALES" else "seller_name", "")
-    moved["counterparty_name"] = party_name or row.get("counterparty_name", "")
-    moved["record_hash"] = intake.make_hash(
-        target_gstin, direction, counterparty, moved["invoice_no"], moved["return_period"]
+    party_name = row.buyer_name if direction == "SALES" else row.seller_name
+    moved = replace(
+        row,
+        client_gstin=target_gstin,
+        supply_direction=direction,
+        counterparty_gstin=counterparty,
+        counterparty_name=party_name or row.counterparty_name,
+        record_hash=intake.make_hash(target_gstin, direction, counterparty, row.invoice_no, row.return_period),
     )
 
     target_processed = target_dir / PROCESSED_DIR
@@ -309,27 +329,26 @@ def move_exception(period: str, client_code: str, record_hash: str, target_code:
     target_canonical = target_processed / "canonical_ready.csv"
     held_path = target_exceptions / exceptions_util.INTAKE_EXCEPTIONS
     held_hashes = set(pd.read_csv(held_path, dtype=str, keep_default_na=False)["record_hash"]) if held_path.exists() else set()
-    if moved["record_hash"] in _canonical_hashes(target_canonical) | held_hashes:
+    if moved.record_hash in _canonical_hashes(target_canonical) | held_hashes:
         raise ValueError(f"{target_code} already has this invoice. Discard the held copy instead.")
 
-    source_file = row.get("source_file", "")
+    source_file = row.source_file
     original = period_dir / PROCESSED_DIR / "raw_archive" / source_file
     if source_file and original.exists():
         archive = target_processed / "raw_archive"
         archive.mkdir(parents=True, exist_ok=True)
-        moved["source_file"] = _unique_name(archive, source_file, client_code)
-        shutil.copy2(original, archive / moved["source_file"])
+        moved = replace(moved, source_file=_unique_name(archive, source_file, client_code))
+        shutil.copy2(original, archive / moved.source_file)
 
     reasons = _blocking_reasons(moved)
-    held_as = explain_reasons(row.get("exception_reason", ""))
     if reasons:
         target_exceptions.mkdir(parents=True, exist_ok=True)
         columns = [*intake.CANONICAL_COLUMNS, *intake.EXCEPTION_EXTRA_COLUMNS]
-        held = pd.DataFrame([{**{c: moved.get(c, "") for c in columns}, "exception_reason": reasons}])
-        intake.append_deduplicated_csv(held_path, held)
+        held_frame = pd.DataFrame([{**moved.to_row(columns), "exception_reason": reasons}])
+        intake.append_deduplicated_csv(held_path, held_frame)
     else:
         note = (
-            f"[MOVED] Moved here from client {client_code} (it was held back: {held_as}). "
+            f"[MOVED] Moved here from client {client_code} (it was held back: {held.reason_text}). "
             "Check the place of supply and the tax split."
         )
         target_processed.mkdir(parents=True, exist_ok=True)
@@ -338,13 +357,16 @@ def move_exception(period: str, client_code: str, record_hash: str, target_code:
     exceptions_util.drop_intake_exception(period_dir / EXCEPTIONS_DIR, record_hash)
     if source_file and original.exists() and not _still_referenced(period_dir, source_file):
         original.unlink()
-    _log_action(period_dir, operator, "MOVED", row, new_hash=moved["record_hash"], note=f"To {target_code}")
-    _log_action(
-        target_dir, operator, "RECEIVED", {**moved, "client_code": target_code},
-        note=f"From {client_code}", original_reason=row.get("exception_reason", ""),
+    _log_bill(
+        period_dir, operator, "MOVED", row, client_code=client_code, original_reason=held.exception_reason,
+        new_hash=moved.record_hash, note=f"To {target_code}",
+    )
+    _log_bill(
+        target_dir, operator, "RECEIVED", moved, client_code=target_code, original_reason=held.exception_reason,
+        note=f"From {client_code}",
     )
     return MoveResult(
-        record_hash=moved["record_hash"], target_code=target_code, released=not reasons,
+        record_hash=moved.record_hash, target_code=target_code, released=not reasons,
         reasons=explain_reasons(reasons).split("; ") if reasons else [],
     )
 
@@ -371,6 +393,6 @@ def discard_failed_file(period: str, client_code: str, source_file: str, reason:
         shutil.move(str(failed_copy), str(discarded / _unique_name(discarded, source_file, "again")))
     exceptions_util.clear_intake_failure(exceptions_dir, source_file)
     _log_action(
-        period_dir, operator, "DISCARDED_FILE", {"client_code": client_code, "invoice_no": source_file},
+        period_dir, operator, "DISCARDED_FILE", client_code=client_code, invoice_no=source_file,
         original_reason=match.get("error", ""), note=reason,
     )

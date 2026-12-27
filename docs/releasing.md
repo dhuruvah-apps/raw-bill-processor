@@ -26,13 +26,21 @@ installer, EXE properties and file names follow it.
     poetry run build-app
     ```
 
-    This produces `dist\RawBillProcessor.exe`, `dist\RawBillProcessor-<version>.msi` and a release ZIP.
+    This produces the program folder `dist\RawBillProcessor\` (`RawBillProcessor.exe` plus an `_internal`
+    folder), `dist\RawBillProcessor-<version>.msi` and a release ZIP. The MSI is the only thing to ship: it
+    installs the whole folder, so the ZIP contains just the installer, its SHA-256 checksum and `.env.example`.
+    `dist\SHA256SUMS.txt` lists the MSI's hash.
+
+    The app is a folder rather than one self-extracting file, so it starts without unpacking about 280 MB on
+    every launch. The build needs no Node.js: the logo PNG and ICO in `packaging\` are committed assets, so
+    if the SVG ever changes, re-export them by hand and commit the new files.
 
     Right after PyInstaller, the script runs the packaged exe's own **self-check**
     (`RawBillProcessor.exe --selftest <report-file>`: opening a PDF, loading every image format, reading
     spreadsheets, the Gemini client set-up, the Tally XML and the main window; no network or API keys). If any
     check fails, the build stops and no installer is made, so a bundle that was trimmed too far can never be
-    shipped. The check's result is printed, and the exe's size is shown in MB.
+    shipped. The check's result is printed, and the program folder's size and file count are shown. To run
+    the same checks on the source tree, without a build, use `poetry run selftest [report-file]`.
 
 !!! warning
     Installed copies only upgrade to a **higher** version, so always bump before building a release.
@@ -42,7 +50,8 @@ installer, EXE properties and file names follow it.
 `packaging\RawBillProcessor.spec` leaves out what the app never uses: development tools reached through
 optional imports (`pytest`, `mypy`, `setuptools`, ...), the Qt modules for QML, PDF viewing, OpenGL, SVG and
 networking, Qt's own translations, and pymupdf's layout models and C++ development files. The build prints how
-much it left out. This took the exe from about 150 MB to about 85 MB and the window opens roughly a third faster.
+much it left out. Together with the folder layout, this took the installer from about 149 MB to about 69 MB
+(the one-file exe went from about 150 MB to about 85 MB with trimming alone).
 
 When adding to the exclusion lists:
 

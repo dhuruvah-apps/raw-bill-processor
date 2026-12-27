@@ -34,6 +34,8 @@ from gst_auto.ui.translations import text
 if TYPE_CHECKING:
     from PySide6.QtCore import QModelIndex
 
+    from gst_auto.models import HeldBill
+
 # (row field, text key for its heading)
 BILL_COLUMNS = [
     ("client_code", "client"),
@@ -61,6 +63,16 @@ def _table(columns: list[tuple[str, str]], language: str) -> QTableWidget:
     return table
 
 
+def _bill_cells(held: HeldBill) -> dict[str, str]:
+    """What the held-bills table shows for one bill, by column field."""
+    bill = held.bill
+    return {
+        "client_code": held.client_code, "invoice_no": bill.invoice_no, "counterparty_name": bill.counterparty_name,
+        "invoice_date": bill.invoice_date, "grand_total": bill.to_row()["grand_total"],
+        "reason_text": held.reason_text, "exception_reason": held.exception_reason,
+    }
+
+
 def _fill(table: QTableWidget, columns: list[tuple[str, str]], rows: list[dict[str, str]], tooltip_field: str) -> None:
     table.setRowCount(len(rows))
     for row_index, row in enumerate(rows):
@@ -82,7 +94,7 @@ class ExceptionsDialog(QDialog):
         self.operator = operator
         self.changed = False
         self.retry_requested = False
-        self.bills: list[dict[str, str]] = []
+        self.bills: list[HeldBill] = []
         self.files: list[dict[str, str]] = []
         self.setWindowTitle(text("exceptions_title", language) + f" - {period}")
         self.resize(1100, 600)
@@ -153,14 +165,14 @@ class ExceptionsDialog(QDialog):
     def _reload(self) -> None:
         self.bills = exception_review.list_exceptions(self.period)
         self.files = exception_review.list_failed_files(self.period)
-        _fill(self.bills_table, BILL_COLUMNS, self.bills, "exception_reason")
+        _fill(self.bills_table, BILL_COLUMNS, [_bill_cells(held) for held in self.bills], "exception_reason")
         _fill(self.files_table, FILE_COLUMNS, self.files, "error")
         self.summary.setText(text("exceptions_summary", self.language, bills=len(self.bills), files=len(self.files)))
         if not self.bills:
             self.preview.clear()
             self.preview.setText(text("preview_prompt", self.language))
 
-    def _selected_bill(self) -> dict[str, str] | None:
+    def _selected_bill(self) -> HeldBill | None:
         row = self.bills_table.currentRow()
         if 0 <= row < len(self.bills):
             return self.bills[row]
@@ -177,8 +189,8 @@ class ExceptionsDialog(QDialog):
     def _show_preview(self, row_index: int, *_: object) -> None:
         if not 0 <= row_index < len(self.bills):
             return
-        bill = self.bills[row_index]
-        path = source_file_path(bill.get("period_dir", ""), bill.get("source_file", ""))
+        held = self.bills[row_index]
+        path = source_file_path(str(held.period_dir), held.bill.source_file)
         pixmap = render_preview(path)
         if pixmap is None:
             self.preview.clear()
@@ -193,32 +205,31 @@ class ExceptionsDialog(QDialog):
         self._release()
 
     def _release(self) -> None:
-        bill = self._selected_bill()
-        if bill is None:
+        held = self._selected_bill()
+        if held is None:
             return
-        shown = {**bill, "review_notes": bill.get("reason_text", "").replace("; ", NOTE_SEPARATOR)}
+        client_code, record_hash = held.client_code, held.record_hash
+        notes = held.reason_text.replace("; ", NOTE_SEPARATOR)
 
         def save(changes: dict[str, str], items: list[dict[str, str]]) -> None:
-            exception_review.release_exception(
-                self.period, bill["client_code"], bill["record_hash"], changes, self.operator, items
-            )
+            exception_review.release_exception(self.period, client_code, record_hash, changes, self.operator, items)
 
-        if BillEditDialog(shown, self.language, save, self, held=True).exec() == QDialog.DialogCode.Accepted:
+        if BillEditDialog(held.bill, self.language, save, self, notes=notes, held=True).exec() == QDialog.DialogCode.Accepted:
             self.changed = True
             QMessageBox.information(self, self.windowTitle(), text("released", self.language))
             self._reload()
 
     def _move(self) -> None:
-        bill = self._selected_bill()
-        if bill is None:
+        held = self._selected_bill()
+        if held is None:
             return
-        targets = [(code, gstin) for code, gstin in exception_review.move_targets(self.period) if code != bill["client_code"]]
+        targets = [(code, gstin) for code, gstin in exception_review.move_targets(self.period) if code != held.client_code]
         if not targets:
             QMessageBox.information(self, self.windowTitle(), text("move_no_clients", self.language))
             return
 
         labels = [f"{code} - {gstin}" for code, gstin in targets]
-        suggested = exception_review.suggest_target(self.period, bill)
+        suggested = exception_review.suggest_target(self.period, held)
         start = next((i for i, (code, _) in enumerate(targets) if code == suggested), 0)
         label, accepted = QInputDialog.getItem(
             self, text("move_to_client", self.language), text("choose_client_label", self.language), labels, start, False
@@ -229,18 +240,18 @@ class ExceptionsDialog(QDialog):
 
         matches = [
             text(f"move_match_{role}", self.language, target=target_code)
-            for role, key in (("buyer", "buyer_gstin"), ("seller", "seller_gstin"))
-            if bill.get(key, "").upper() == target_gstin
+            for role, gstin in (("buyer", held.bill.buyer_gstin), ("seller", held.bill.seller_gstin))
+            if gstin.upper() == target_gstin
         ]
         question = text(
-            "move_confirm", self.language, invoice=bill.get("invoice_no") or "-", source=bill["client_code"],
+            "move_confirm", self.language, invoice=held.bill.invoice_no or "-", source=held.client_code,
             target=target_code, gstin=target_gstin, match=" ".join(matches) or text("move_no_match", self.language),
         )
         if QMessageBox.question(self, text("move_to_client", self.language), question) != QMessageBox.StandardButton.Yes:
             return
         try:
             result = exception_review.move_exception(
-                self.period, bill["client_code"], bill["record_hash"], target_code, self.operator
+                self.period, held.client_code, held.record_hash, target_code, self.operator
             )
         except (ValueError, OSError) as exc:
             QMessageBox.warning(self, text("action_error_title", self.language), str(exc))
@@ -261,12 +272,12 @@ class ExceptionsDialog(QDialog):
         return reason if accepted else None
 
     def _discard_bill(self) -> None:
-        bill = self._selected_bill()
-        reason = self._ask_reason() if bill else None
-        if bill is None or reason is None:
+        held = self._selected_bill()
+        reason = self._ask_reason() if held else None
+        if held is None or reason is None:
             return
         try:
-            exception_review.discard_exception(self.period, bill["client_code"], bill["record_hash"], reason, self.operator)
+            exception_review.discard_exception(self.period, held.client_code, held.record_hash, reason, self.operator)
         except (ValueError, OSError) as exc:
             QMessageBox.warning(self, text("action_error_title", self.language), str(exc))
             return

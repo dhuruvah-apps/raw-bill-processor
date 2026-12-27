@@ -1,7 +1,7 @@
 """Dialog for correcting a pending bill: details, amounts and line items that were misread."""
 from __future__ import annotations
 
-import json
+from dataclasses import asdict
 from typing import TYPE_CHECKING
 
 from PySide6.QtWidgets import (
@@ -27,6 +27,8 @@ from gst_auto.ui.translations import text
 
 if TYPE_CHECKING:
     from collections.abc import Callable
+
+    from gst_auto.models import Amounts, Bill
 
 # (bill field, text key for its label)
 DETAIL_FIELDS = [
@@ -73,15 +75,17 @@ class BillEditDialog(QDialog):
 
     def __init__(
         self,
-        row: dict[str, str],
+        bill: Bill,
         language: str,
         save: Callable[[dict[str, str], list[dict[str, str]]], None],
         parent: QWidget | None = None,
         *,
+        notes: str = "",
         held: bool = False,
     ) -> None:
         super().__init__(parent)
-        self.row = row
+        self.bill = bill
+        self._stored = bill.to_row()
         self.language = language
         self._save = save
         self._held = held
@@ -90,9 +94,9 @@ class BillEditDialog(QDialog):
         self.resize(780, 560)
 
         layout = QVBoxLayout(self)
-        notes = [note for note in row.get("review_notes", "").split(NOTE_SEPARATOR) if note]
-        if notes:
-            heading = QLabel(text("held_reasons" if held else "review_notes", language) + ":\n" + "\n".join(notes))
+        shown_notes = [note for note in notes.split(NOTE_SEPARATOR) if note]
+        if shown_notes:
+            heading = QLabel(text("held_reasons" if held else "review_notes", language) + ":\n" + "\n".join(shown_notes))
             heading.setWordWrap(True)
             heading.setStyleSheet("background: #fff4ce; border: 1px solid #e0b000; padding: 6px;")
             layout.addWidget(heading)
@@ -121,10 +125,10 @@ class BillEditDialog(QDialog):
             # Blank when the direction could not be worked out, so the operator has to choose it.
             self.direction_combo = QComboBox()
             self.direction_combo.addItems(["", "SALES", "PURCHASE"])
-            self.direction_combo.setCurrentText(self.row.get("supply_direction", ""))
+            self.direction_combo.setCurrentText(self.bill.supply_direction)
             form.addRow(text("direction", self.language), self.direction_combo)
         for field, label_key in fields:
-            self.inputs[field] = QLineEdit(self.row.get(field, ""))
+            self.inputs[field] = QLineEdit(self._stored.get(field, ""))
             form.addRow(text(label_key, self.language), self.inputs[field])
         return tab
 
@@ -137,13 +141,9 @@ class BillEditDialog(QDialog):
         self.items_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         layout.addWidget(self.items_table)
 
-        try:
-            items = json.loads(self.row.get("items_json") or "[]")
-        except json.JSONDecodeError:
-            items = []
-        for item in items if isinstance(items, list) else []:
-            if isinstance(item, dict):
-                self._add_item_row({key: _show(item.get(key)) for key, _ in ITEM_COLUMNS})
+        for item in self.bill.items:
+            values = item.to_dict()
+            self._add_item_row({key: _show(values[key]) for key, _ in ITEM_COLUMNS})
 
         buttons = QHBoxLayout()
         add = QPushButton(text("add_item", self.language))
@@ -190,10 +190,10 @@ class BillEditDialog(QDialog):
     def _recalculate_from_items(self) -> None:
         """Fill the taxable value, taxes and total from the line items and their GST rates."""
         try:
-            items = [bill_amounts.clean_item(item) for item in self.items()]
+            items = [bill_amounts.parse_item(item) for item in self.items()]
             origin = bill_amounts.origin_state(
-                self.row.get("supply_direction", ""),
-                self.row.get("client_gstin", ""),
+                self.bill.supply_direction,
+                self.bill.client_gstin,
                 self.inputs["counterparty_gstin"].text(),
             )
             place = self.inputs["pos_state_code"].text().strip() or origin
@@ -205,20 +205,22 @@ class BillEditDialog(QDialog):
         except ValueError as exc:
             QMessageBox.warning(self, text("edit_error_title", self.language), str(exc))
             return
-        for field, value in amounts.items():
-            self.inputs[field].setText(value)
+        for field, value in asdict(amounts).items():
+            self.inputs[field].setText(bill_amounts.money(value))
 
-    def _total_is_off(self, values: dict[str, str]) -> bool:
+    def _typed_amounts(self, values: dict[str, str]) -> Amounts | None:
+        """The amounts as typed, or None when one is not a number (the save itself reports that)."""
         try:
-            return not bill_amounts.total_matches(values)
+            return bill_amounts.amounts_from_text(values)
         except ValueError:
-            return False  # a value that is not a number is reported by the save itself
+            return None
 
     def accept(self) -> None:
         values = self.values()
-        if not self._total_recalculated and self._total_is_off(values):
+        amounts = self._typed_amounts(values)
+        if amounts is not None and not self._total_recalculated and not bill_amounts.total_matches(amounts):
             self._total_recalculated = True
-            total = bill_amounts.money(bill_amounts.parts_total(values))
+            total = bill_amounts.money(bill_amounts.parts_total(amounts))
             self.inputs["grand_total"].setText(total)
             QMessageBox.information(
                 self, text("edit_bill_title", self.language), text("edit_total_recalculated", self.language, total=total)

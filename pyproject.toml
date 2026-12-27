@@ -27,6 +27,7 @@ dependencies = [
 [project.scripts]
 gst = "gst_auto.cli:main"
 gst-gui = "gst_auto.gui:main"
+selftest = "gst_auto.selftest:main"
 bump-version = "gst_auto.devtools.bump_version:main"
 build-app = "gst_auto.devtools.build_app:main"
 docs-serve = "gst_auto.devtools.docs:serve"

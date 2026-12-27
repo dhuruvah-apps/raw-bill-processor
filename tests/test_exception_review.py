@@ -74,11 +74,11 @@ def test_explain_reasons_uses_plain_language_and_keeps_the_figures() -> None:
 def test_listing_cleans_nan_like_values_and_adds_client_context(clients: Workspace) -> None:
     write_held(clients, CLIENT_A, held_row("", invoice_date="NaT", counterparty_name="nan"))
 
-    (row,) = exception_review.list_exceptions(PERIOD)
+    (held,) = exception_review.list_exceptions(PERIOD)
 
-    assert (row["invoice_date"], row["counterparty_name"], row["client_code"]) == ("", "", "C999")
-    assert row["reason_text"] == "The invoice number is missing"
-    assert row["period_dir"] == str(_dir(clients, CLIENT_A))
+    assert (held.bill.invoice_date, held.bill.counterparty_name, held.client_code) == ("", "", "C999")
+    assert held.reason_text == "The invoice number is missing"
+    assert held.period_dir == _dir(clients, CLIENT_A)
     assert exception_review.count_open(PERIOD) == 1
 
 
@@ -105,20 +105,21 @@ def _drop_wrong_client_bill(workspace: Workspace, monkeypatch: pytest.MonkeyPatc
 def test_a_wrong_client_bill_is_held_together_with_who_is_on_it(clients: Workspace, monkeypatch: pytest.MonkeyPatch) -> None:
     _drop_wrong_client_bill(clients, monkeypatch)
 
-    (row,) = exception_review.list_exceptions(PERIOD)
+    (held,) = exception_review.list_exceptions(PERIOD)
 
-    assert row["reason_text"].startswith("The bill is for a different business than this client")
-    assert (row["seller_gstin"], row["buyer_gstin"], row["buyer_name"]) == (VENDOR, B, "Second Ltd")
-    assert exception_review.suggest_target(PERIOD, row) == "C200"
+    assert held.reason_text.startswith("The bill is for a different business than this client")
+    bill = held.bill
+    assert (bill.seller_gstin, bill.buyer_gstin, bill.buyer_name) == (VENDOR, B, "Second Ltd")
+    assert exception_review.suggest_target(PERIOD, held) == "C200"
 
 
 def test_moving_sends_the_bill_and_its_original_to_the_right_client(
     clients: Workspace, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _drop_wrong_client_bill(clients, monkeypatch)
-    (row,) = exception_review.list_exceptions(PERIOD)
+    (held,) = exception_review.list_exceptions(PERIOD)
 
-    result = exception_review.move_exception(PERIOD, "C999", row["record_hash"], "C200", "Op")
+    result = exception_review.move_exception(PERIOD, "C999", held.record_hash, "C200", "Op")
 
     assert result.released is True
     assert result.reasons == []
@@ -157,7 +158,7 @@ def test_a_file_with_other_bills_still_here_keeps_its_original(clients: Workspac
 
     assert original.exists()  # M-2 still needs it to be shown
     assert (_dir(clients, CLIENT_B) / "02_Processed" / "raw_archive" / "bill.png").exists()
-    assert [r["invoice_no"] for r in exception_review.list_exceptions(PERIOD)] == ["M-2"]
+    assert [h.bill.invoice_no for h in exception_review.list_exceptions(PERIOD)] == ["M-2"]
 
 
 @pytest.mark.parametrize(("target", "overrides", "message"), [
@@ -314,7 +315,7 @@ def test_discarding_one_bill_leaves_the_others(clients: Workspace) -> None:
 
     exception_review.discard_exception(PERIOD, "C999", held_row("A-1")["record_hash"], "duplicate")
 
-    assert [r["invoice_no"] for r in exception_review.list_exceptions(PERIOD)] == ["A-2"]
+    assert [h.bill.invoice_no for h in exception_review.list_exceptions(PERIOD)] == ["A-2"]
 
 
 # ---------- files that failed to read ----------

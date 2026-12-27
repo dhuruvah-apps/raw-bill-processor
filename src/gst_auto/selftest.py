@@ -12,6 +12,7 @@ given (a packaged windowed exe has no console, so pass a file).
 from __future__ import annotations
 
 import importlib
+import sys
 import tempfile
 import time
 import traceback
@@ -84,6 +85,7 @@ def _pipeline() -> None:
     import pandas as pd
     from watchdog.observers import Observer
 
+    from gst_auto.models import Bill
     from gst_auto.pipeline import bill_checks, intake
     from gst_auto.pipeline.image_prep import prepare_image
     from gst_auto.pipeline.tally_xml import build_tally_xml
@@ -92,7 +94,7 @@ def _pipeline() -> None:
         raise RuntimeError("dates were not parsed")
     if "SELF-1" not in build_tally_xml([dict(SAMPLE_BILL)], "Selftest Co"):
         raise RuntimeError("the Tally XML was not produced")
-    bill_checks.review_notes(SAMPLE_BILL, "11-2026")
+    bill_checks.review_notes(Bill.from_row({**SAMPLE_BILL, "return_period": "11-2026"}))
     from PIL import Image
 
     prepare_image(Image.new("RGB", (300, 400), "white"))
@@ -143,3 +145,13 @@ def run(report: Path | None = None) -> int:
     else:
         report.write_text(text, encoding="utf-8")
     return 1 if failed else 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    """`poetry run selftest [report-file]`: the same checks the build runs on the packaged exe."""
+    args = sys.argv[1:] if argv is None else argv
+    return run(Path(args[0]) if args else None)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

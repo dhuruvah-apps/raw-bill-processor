@@ -77,7 +77,7 @@ poetry run gst intake --retry-failed  # retry files quarantined after bill-proce
 poetry run gst tally-export 11-2026  # export canonical bills as Tally Prime voucher XML
 poetry run gst bill-review 11-2026 --queue  # queue and review processed bills
 poetry run gst gui                       # open the desktop GUI
-.\scripts\build_gui.ps1                  # build dist\RawBillProcessor.exe
+.\scripts\build_gui.ps1                  # build dist\RawBillProcessor\ and the MSI
 poetry run pytest           # run tests
 poetry run mypy             # strict type check (src + tests)
 poetry run ruff check src tests   # lint (annotations, import order, modern syntax)
@@ -110,7 +110,9 @@ Tamil, or switch languages from the GUI. The PowerShell menu remains available a
 Raw Bill Processor is created by **Dhuruvah Apps**.
 
 Run `poetry run build-app` (or `.\scripts\build_gui.ps1`) on a Windows machine with Poetry and .NET SDK 8 installed. The script
-creates `dist\RawBillProcessor.exe`, `dist\RawBillProcessor-<version>.msi`, and a release ZIP.
+builds the program folder `dist\RawBillProcessor\`, `dist\RawBillProcessor-<version>.msi`, and a release ZIP. The
+ZIP holds just the installer (which contains the whole program folder), its SHA-256 checksum and `.env.example`,
+so it is about the size of the MSI.
 
 To release a new version:
 

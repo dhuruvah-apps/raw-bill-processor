@@ -12,18 +12,10 @@ without disturbing the others.
 from __future__ import annotations
 
 import difflib
-import json
 from datetime import datetime
-from typing import TYPE_CHECKING, Any, cast
-
-import pandas as pd
 
 from gst_auto.core.gstin import GSTIN_REGEX, VALID_GST_RATES, verify_gstin_checksum
-
-if TYPE_CHECKING:
-    from collections.abc import Mapping
-
-    Row = pd.Series[Any] | Mapping[str, object]
+from gst_auto.models import Bill, as_text
 
 NOTE_SEPARATOR = " | "
 IDENTITY_TAGS = ("[GSTIN]", "[DATE]", "[FIXED]")  # notes that depend on the details an operator can edit
@@ -34,29 +26,18 @@ ITEM_TOTAL_TOLERANCE_PCT = 0.005
 MAX_RATE_NOTES = 3
 
 
-def _clean(value: object) -> str:
-    if value is None or (pd.api.types.is_scalar(value) and bool(pd.isna(value))):
-        return ""
-    text = str(value).strip().upper()
-    return "" if text in {"NAN", "NONE", "NULL"} else text
+def _clean(value: str) -> str:
+    return as_text(value).upper()
 
 
-def _number(value: object) -> float:
-    try:
-        number = float(str(value).replace(",", "").strip() or 0)
-    except ValueError:
-        return 0.0
-    return 0.0 if number != number else number  # NaN
-
-
-def client_match(row: Row) -> tuple[str, str]:
+def client_match(bill: Bill) -> tuple[str, str]:
     """Does the bill belong to this client? Returns ``(exception_reason, note)``; both empty when fine.
 
     Judged only when both parties' GSTINs were read, because a bill with one side missing proves nothing.
     """
-    client = _clean(row.get("client_gstin"))
-    seller = _clean(row.get("seller_gstin"))
-    buyer = _clean(row.get("buyer_gstin"))
+    client = _clean(bill.client_gstin)
+    seller = _clean(bill.seller_gstin)
+    buyer = _clean(bill.buyer_gstin)
     if not (client and seller and buyer) or client in {seller, buyer}:
         return "", ""
 
@@ -75,10 +56,10 @@ def client_match(row: Row) -> tuple[str, str]:
     return f"WRONG_CLIENT(seller={seller},buyer={buyer},client={client})", ""
 
 
-def identity_notes(row: Row, return_period: str) -> list[str]:
+def identity_notes(bill: Bill) -> list[str]:
     """Notes about the party GSTIN and the invoice date."""
     notes: list[str] = []
-    gstin = _clean(row.get("counterparty_gstin"))
+    gstin = _clean(bill.counterparty_gstin)
     if GSTIN_REGEX.match(gstin) and not verify_gstin_checksum(gstin):
         notes.append(
             f"[GSTIN] {gstin} failed the check-character test, so it may have been misread. "
@@ -86,35 +67,24 @@ def identity_notes(row: Row, return_period: str) -> list[str]:
         )
 
     try:
-        invoice_date = datetime.strptime(str(row.get("invoice_date", "")).strip(), "%Y-%m-%d")
-        month, year = (int(part) for part in return_period.split("-", 1))
+        invoice_date = datetime.strptime(bill.invoice_date, "%Y-%m-%d")
+        month, year = (int(part) for part in bill.return_period.split("-", 1))
     except ValueError:
         return notes  # an unreadable date is already an exception; an odd period name proves nothing
     if (invoice_date.year, invoice_date.month) != (year, month):
         notes.append(
-            f"[DATE] Invoice date {invoice_date:%Y-%m-%d} is outside the return period {return_period}."
+            f"[DATE] Invoice date {invoice_date:%Y-%m-%d} is outside the return period {bill.return_period}."
         )
     return notes
 
 
-def _items(row: Row) -> list[dict[str, Any]]:
-    try:
-        items = json.loads(str(row.get("items_json") or "[]"))
-    except (json.JSONDecodeError, TypeError):
-        return []
-    if not isinstance(items, list):
-        return []
-    return [cast("dict[str, Any]", item) for item in cast("list[object]", items) if isinstance(item, dict)]
-
-
-def amount_notes(row: Row) -> list[str]:
+def amount_notes(bill: Bill) -> list[str]:
     """Notes about line items that do not add up or use a GST rate that does not exist."""
     notes: list[str] = []
-    items = _items(row)
 
-    items_taxable = sum(_number(item.get("taxable_value")) for item in items)
-    taxable = _number(row.get("taxable_value"))
-    expected = items_taxable - _number(row.get("discount"))
+    items_taxable = sum(item.taxable_value for item in bill.items)
+    taxable = bill.amounts.taxable_value
+    expected = items_taxable - bill.discount
     tolerance = max(ITEM_TOTAL_TOLERANCE, ITEM_TOTAL_TOLERANCE_PCT * taxable)
     if items_taxable > 0 and taxable > 0 and abs(expected - taxable) > tolerance:
         notes.append(
@@ -123,10 +93,9 @@ def amount_notes(row: Row) -> list[str]:
         )
 
     bad_rates = [
-        (item.get("item_description") or "item", _number(item.get("tax_rate")))
-        for item in items
-        if _number(item.get("tax_rate")) > 0
-        and not any(abs(_number(item.get("tax_rate")) - valid) < 0.01 for valid in VALID_GST_RATES)
+        (item.item_description or "item", item.tax_rate)
+        for item in bill.items
+        if item.tax_rate > 0 and not any(abs(item.tax_rate - valid) < 0.01 for valid in VALID_GST_RATES)
     ]
     notes.extend(
         f"[RATE] '{name}' has a GST rate of {rate:g}%, which is not a standard GST rate."
@@ -135,15 +104,15 @@ def amount_notes(row: Row) -> list[str]:
     return notes
 
 
-def review_notes(row: Row, return_period: str, gstin_note: str = "") -> str:
+def review_notes(bill: Bill, gstin_note: str = "") -> str:
     """All review notes for a bill, joined for storing in one column. `gstin_note` is the note from an
     automatic GSTIN fix, if one was made."""
-    _, client_note = client_match(row)
-    parts = [gstin_note, client_note, *identity_notes(row, return_period), *amount_notes(row)]
+    _, client_note = client_match(bill)
+    parts = [gstin_note, client_note, *identity_notes(bill), *amount_notes(bill)]
     return NOTE_SEPARATOR.join(part for part in parts if part)
 
 
-def refresh_notes(existing: str, row: Row, return_period: str, *, include_amounts: bool = False) -> str:
+def refresh_notes(existing: str, bill: Bill, *, include_amounts: bool = False) -> str:
     """After an operator edits a bill: drop the old notes about what changed and add fresh ones.
 
     Notes about the GSTIN and date are always redone; those about totals and GST rates only when the
@@ -151,10 +120,5 @@ def refresh_notes(existing: str, row: Row, return_period: str, *, include_amount
     false alarm to a bill whose amounts were not touched)."""
     tags = (*IDENTITY_TAGS, *AMOUNT_TAGS) if include_amounts else IDENTITY_TAGS
     kept = [note for note in existing.split(NOTE_SEPARATOR) if note and not note.startswith(tags)]
-    fresh = [*identity_notes(row, return_period), *(amount_notes(row) if include_amounts else [])]
+    fresh = [*identity_notes(bill), *(amount_notes(bill) if include_amounts else [])]
     return NOTE_SEPARATOR.join([*fresh, *kept])
-
-
-def refresh_identity_notes(existing: str, row: Row, return_period: str) -> str:
-    """After an operator edits the GSTIN or date: drop the old notes about them and add fresh ones."""
-    return refresh_notes(existing, row, return_period)

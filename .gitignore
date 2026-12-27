@@ -9,8 +9,6 @@ reports/
 .env
 dist/
 build/
-packaging/DhuruvahApps.ico
-packaging/dhuruvah_apps_logo.pngsite/
 LICENSE.txt
-site
+site/
 data

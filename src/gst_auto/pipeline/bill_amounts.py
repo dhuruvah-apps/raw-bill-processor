@@ -6,17 +6,17 @@ the taxes, and the tax is CGST + SGST within the supplier's state or IGST across
 from __future__ import annotations
 
 import math
-from typing import TYPE_CHECKING, Any
+from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 from gst_auto.core.gstin import VALID_STATE_CODES
+from gst_auto.models import Amounts, LineItem
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
 
 TAX_FIELDS = ("cgst", "sgst", "igst", "cess")
 AMOUNT_FIELDS = ("taxable_value", *TAX_FIELDS, "grand_total")
-ITEM_TEXT_FIELDS = ("item_description", "hsn_sac", "unit")
-ITEM_NUMBER_FIELDS = ("quantity", "rate", "taxable_value", "tax_rate")
 HSN_LENGTHS = {4, 6, 8}
 TOTAL_TOLERANCE = 1.5  # rounding allowance between the total and its parts (same as intake)
 SPLIT_TOLERANCE = 0.5  # CGST and SGST must be equal to within this
@@ -43,20 +43,30 @@ def money(value: float) -> str:
     return f"{value:.2f}"
 
 
-def parts_total(record: Mapping[str, object]) -> float:
+@dataclass(frozen=True, slots=True)
+class TaxSplit:
+    cgst: float = 0.0
+    sgst: float = 0.0
+    igst: float = 0.0
+
+
+def amounts_from_text(values: Mapping[str, object]) -> Amounts:
+    """The amounts typed into a form. Raises ValueError for text that is not a non-negative number."""
+    return Amounts(**{field: parse_amount(values.get(field), field) for field in AMOUNT_FIELDS})
+
+
+def parts_total(amounts: Amounts) -> float:
     """Taxable value plus all taxes: what the bill total should equal."""
-    return round(
-        sum(parse_amount(record.get(field), field) for field in ("taxable_value", *TAX_FIELDS)), 2
-    )
+    return round(amounts.taxable_value + amounts.cgst + amounts.sgst + amounts.igst + amounts.cess, 2)
 
 
-def total_gap(record: Mapping[str, object]) -> float:
+def total_gap(amounts: Amounts) -> float:
     """How far the stated total is from taxable value + taxes (positive when the total is too high)."""
-    return round(parse_amount(record.get("grand_total"), "grand_total") - parts_total(record), 2)
+    return round(amounts.grand_total - parts_total(amounts), 2)
 
 
-def total_matches(record: Mapping[str, object]) -> bool:
-    return abs(total_gap(record)) <= TOTAL_TOLERANCE
+def total_matches(amounts: Amounts) -> bool:
+    return abs(total_gap(amounts)) <= TOTAL_TOLERANCE
 
 
 def origin_state(direction: str, client_gstin: str, counterparty_gstin: str) -> str:
@@ -70,10 +80,10 @@ def is_inter_state(place_of_supply: str, origin: str) -> bool:
     return place_of_supply.strip().zfill(2) != origin
 
 
-def tax_split_errors(record: Mapping[str, object], origin: str) -> list[str]:
+def tax_split_errors(amounts: Amounts, place_of_supply: str, origin: str) -> list[str]:
     """Problems with the CGST/SGST/IGST split for the place of supply. Empty when there is no tax."""
-    place = str(record.get("pos_state_code") or "").strip().zfill(2)
-    cgst, sgst, igst = (parse_amount(record.get(field), field) for field in ("cgst", "sgst", "igst"))
+    place = place_of_supply.strip().zfill(2)
+    cgst, sgst, igst = amounts.cgst, amounts.sgst, amounts.igst
     if cgst + sgst + igst <= TAX_EPSILON:
         return []
     if place not in VALID_STATE_CODES:
@@ -97,32 +107,27 @@ def tax_split_errors(record: Mapping[str, object], origin: str) -> list[str]:
     return errors
 
 
-def item_tax(taxable: float, rate: float, *, inter_state: bool) -> dict[str, float]:
+def item_tax(taxable: float, rate: float, *, inter_state: bool) -> TaxSplit:
     """The GST on one line item, split for the kind of supply."""
     tax = taxable * rate / 100
     if inter_state:
-        return {"cgst": 0.0, "sgst": 0.0, "igst": round(tax, 2)}
+        return TaxSplit(igst=round(tax, 2))
     half = round(tax / 2, 2)
-    return {"cgst": half, "sgst": half, "igst": 0.0}
+    return TaxSplit(cgst=half, sgst=half)
 
 
-def amounts_from_items(items: Iterable[Mapping[str, Any]], *, inter_state: bool, cess: float = 0.0) -> dict[str, str]:
+def amounts_from_items(items: Iterable[LineItem], *, inter_state: bool, cess: float = 0.0) -> Amounts:
     """Taxable value, taxes and total worked out from line items and their GST rates."""
-    taxable = 0.0
-    taxes = {"cgst": 0.0, "sgst": 0.0, "igst": 0.0}
+    taxable = cgst = sgst = igst = 0.0
     for item in items:
-        line_taxable = parse_amount(item.get("taxable_value"), "Taxable value")
-        taxable += line_taxable
-        for name, value in item_tax(line_taxable, parse_amount(item.get("tax_rate"), "GST rate"), inter_state=inter_state).items():
-            taxes[name] += value
-    taxable = round(taxable, 2)
-    taxes = {name: round(value, 2) for name, value in taxes.items()}
-    return {
-        "taxable_value": money(taxable),
-        **{name: money(value) for name, value in taxes.items()},
-        "cess": money(cess),
-        "grand_total": money(round(taxable + sum(taxes.values()) + cess, 2)),
-    }
+        taxable += item.taxable_value
+        split = item_tax(item.taxable_value, item.tax_rate, inter_state=inter_state)
+        cgst, sgst, igst = cgst + split.cgst, sgst + split.sgst, igst + split.igst
+    taxable, cgst, sgst, igst = (round(value, 2) for value in (taxable, cgst, sgst, igst))
+    return Amounts(
+        taxable_value=taxable, cgst=cgst, sgst=sgst, igst=igst, cess=cess,
+        grand_total=round(taxable + cgst + sgst + igst + cess, 2),
+    )
 
 
 def clean_hsn(value: object, label: str = "HSN/SAC") -> str:
@@ -132,7 +137,7 @@ def clean_hsn(value: object, label: str = "HSN/SAC") -> str:
     return digits
 
 
-def clean_item(raw: Mapping[str, object]) -> dict[str, Any]:
+def parse_item(raw: Mapping[str, object]) -> LineItem:
     """Validate one line item from the edit form. The taxable value defaults to quantity x rate."""
     description = str(raw.get("item_description") or "").strip()
     if not description:
@@ -148,12 +153,12 @@ def clean_item(raw: Mapping[str, object]) -> dict[str, Any]:
         raise ValueError(f"The line item '{description}' needs a taxable value (or a quantity and a rate).")
     if tax_rate > 100:
         raise ValueError(f"GST rate of '{description}' cannot be more than 100%.")
-    return {
-        "item_description": description,
-        "hsn_sac": clean_hsn(raw.get("hsn_sac"), f"HSN/SAC of '{description}'"),
-        "quantity": quantity,
-        "unit": str(raw.get("unit") or "").strip(),
-        "rate": rate,
-        "taxable_value": taxable,
-        "tax_rate": tax_rate,
-    }
+    return LineItem(
+        item_description=description,
+        hsn_sac=clean_hsn(raw.get("hsn_sac"), f"HSN/SAC of '{description}'"),
+        quantity=quantity,
+        unit=str(raw.get("unit") or "").strip(),
+        rate=rate,
+        taxable_value=taxable,
+        tax_rate=tax_rate,
+    )

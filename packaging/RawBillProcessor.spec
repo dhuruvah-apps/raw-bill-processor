@@ -1,4 +1,6 @@
-# PyInstaller specification for a single-file Windows GUI executable.
+# PyInstaller specification for the Windows GUI program: a folder holding RawBillProcessor.exe and its
+# libraries (dist/RawBillProcessor/), which the MSI installs. A single-file exe would unpack ~280 MB into a
+# temporary folder on every launch, which is what made the window slow to open.
 # Build with: poetry run pyinstaller --clean --noconfirm packaging/RawBillProcessor.spec
 import fnmatch
 import os
@@ -73,9 +75,8 @@ pyz = PYZ(analysis.pure, analysis.zipped_data, cipher=block_cipher)
 exe = EXE(
     pyz,
     analysis.scripts,
-    analysis.binaries,
-    analysis.datas,
     [],
+    exclude_binaries=True,  # the libraries go beside the exe (see COLLECT), not inside it
     name="RawBillProcessor",
     version="version_info.txt",
     icon="DhuruvahApps.ico",
@@ -89,4 +90,13 @@ exe = EXE(
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
+)
+
+coll = COLLECT(
+    exe,
+    analysis.binaries,
+    analysis.datas,
+    strip=False,
+    upx=False,
+    name="RawBillProcessor",
 )

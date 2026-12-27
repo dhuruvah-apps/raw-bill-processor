@@ -1,6 +1,7 @@
 """Tests for GUI helpers and backend wiring."""
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import TYPE_CHECKING
 
 import pandas as pd
@@ -9,6 +10,7 @@ from PySide6.QtWidgets import QApplication, QDialog, QInputDialog, QLineEdit, QM
 
 from gst_auto.core import exceptions_util
 from gst_auto.core.secrets import missing_required_secrets
+from gst_auto.models import Bill
 from gst_auto.pipeline import bill_review, intake, master_data
 from gst_auto.ui import exceptions_dialog, formatting, main_window, translations
 from gst_auto.ui.bill_edit_dialog import BillEditDialog
@@ -117,7 +119,7 @@ def test_edit_dialog_saves_the_values_and_stays_open_on_a_rejected_one(monkeypat
 
     row = {"counterparty_gstin": "27AAPFU0939F1ZX", "counterparty_name": "Vendor", "invoice_no": "INV-1",
            "invoice_date": "2026-11-05", "review_notes": "[GSTIN] failed the check"}
-    dialog = BillEditDialog(row, "en", save)
+    dialog = BillEditDialog(Bill.from_row(row), "en", save, notes=row["review_notes"])
     assert dialog.inputs["counterparty_gstin"].text() == "27AAPFU0939F1ZX"
 
     dialog.inputs["counterparty_gstin"].setText("BAD")
@@ -136,22 +138,22 @@ def test_edit_dialog_saves_the_values_and_stays_open_on_a_rejected_one(monkeypat
     assert app is not None
 
 
-EDIT_ROW = {
+EDIT_BILL = Bill.from_row({
     "client_gstin": "33AABCT1234D1Z1", "supply_direction": "PURCHASE", "counterparty_gstin": "27AAPFU0939F1ZV",
     "taxable_value": "1000", "cgst": "0", "sgst": "0", "igst": "180", "cess": "0", "grand_total": "1180",
     "pos_state_code": "33", "hsn_sac": "998311",
     "items_json": '[{"item_description":"Widget","hsn_sac":"998311","quantity":2,"unit":"NOS","rate":500.0,'
                   '"taxable_value":1000.0,"tax_rate":18.0,"igst":180.0}]',
-}
+})
 
 
 def test_edit_dialog_shows_the_amounts_and_line_items(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
     app = QApplication.instance() or QApplication([])
 
-    dialog = BillEditDialog(EDIT_ROW, "en", lambda _c, _i: None)
+    dialog = BillEditDialog(EDIT_BILL, "en", lambda _c, _i: None)
 
-    assert dialog.inputs["grand_total"].text() == "1180"
+    assert dialog.inputs["grand_total"].text() == "1180.00"
     assert dialog.inputs["pos_state_code"].text() == "33"
     assert dialog.items() == [{"item_description": "Widget", "hsn_sac": "998311", "quantity": "2", "unit": "NOS",
                                "rate": "500", "taxable_value": "1000", "tax_rate": "18"}]
@@ -179,7 +181,7 @@ def test_edit_dialog_recalculates_a_wrong_total_once_then_lets_the_save_refuse_i
             raise ValueError("The total does not equal the taxable value plus taxes")
         saves.append(changes["grand_total"])
 
-    dialog = BillEditDialog(EDIT_ROW, "en", save)
+    dialog = BillEditDialog(EDIT_BILL, "en", save)
     dialog.inputs["taxable_value"].setText("1400")  # total (1180) no longer matches 1400 + 180
 
     dialog.accept()  # first try: the total is recalculated for the operator to check
@@ -202,7 +204,7 @@ def test_edit_dialog_recalculates_a_wrong_total_once_then_lets_the_save_refuse_i
 def test_edit_dialog_recalculates_amounts_from_the_items(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
     app = QApplication.instance() or QApplication([])
-    dialog = BillEditDialog(EDIT_ROW, "en", lambda _c, _i: None)
+    dialog = BillEditDialog(EDIT_BILL, "en", lambda _c, _i: None)
     taxable_cell = dialog.items_table.item(0, 5)  # the item's taxable value
     assert taxable_cell is not None
     taxable_cell.setText("2000")
@@ -337,12 +339,14 @@ def test_discarding_needs_a_reason_and_cancelling_keeps_the_bill(held: Workspace
 def test_fix_and_release_opens_the_edit_form_for_a_held_bill(held: Workspace, monkeypatch: pytest.MonkeyPatch) -> None:
     app = QApplication.instance() or QApplication([])
     write_held(held, DEMO_CLIENT, held_row(""))
-    seen: list[tuple[dict[str, str], bool]] = []
+    seen: list[tuple[str, bool]] = []
     told: list[str] = []
 
     class FakeEdit:
-        def __init__(self, row: dict[str, str], _language: str, save: Callable[..., None], _parent: object, *, held: bool) -> None:
-            seen.append((row, held))
+        def __init__(
+            self, _bill: Bill, _language: str, save: Callable[..., None], _parent: object, *, notes: str, held: bool
+        ) -> None:
+            seen.append((notes, held))
             self.save = save
 
         def exec(self) -> QDialog.DialogCode:
@@ -356,8 +360,7 @@ def test_fix_and_release_opens_the_edit_form_for_a_held_bill(held: Workspace, mo
 
     dialog._release()
 
-    assert seen[0][1] is True
-    assert seen[0][0]["review_notes"] == "The invoice number is missing"  # the form explains why it was held
+    assert seen == [("The invoice number is missing", True)]  # the form explains why it was held
     assert told == ["The bill was released to the review queue."]
     assert dialog.changed
     assert dialog.bills_table.rowCount() == 0
@@ -380,10 +383,10 @@ def test_retry_hands_the_work_back_to_the_main_window(held: Workspace) -> None:
 def test_edit_form_for_a_held_bill_asks_for_the_direction(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
     app = QApplication.instance() or QApplication([])
-    row = {**EDIT_ROW, "supply_direction": "UNKNOWN", "review_notes": "Could not tell whether this is a sale"}
+    bill = replace(EDIT_BILL, supply_direction="UNKNOWN")
 
-    held_form = BillEditDialog(row, "en", lambda _c, _i: None, held=True)
-    review_form = BillEditDialog(row, "en", lambda _c, _i: None)
+    held_form = BillEditDialog(bill, "en", lambda _c, _i: None, notes="Could not tell whether this is a sale", held=True)
+    review_form = BillEditDialog(bill, "en", lambda _c, _i: None)
 
     assert held_form.direction_combo.currentText() == ""  # not guessed
     assert "supply_direction" not in held_form.values()  # so the save would still report it

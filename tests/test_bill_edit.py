@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 import pandas as pd
 import pytest
 
+from gst_auto.models import Bill
 from gst_auto.pipeline import bill_edit, bill_review, intake
 
 if TYPE_CHECKING:
@@ -276,7 +277,7 @@ def test_bad_items_are_refused(consistent: Path) -> None:
 
 def test_a_bill_without_stored_items_can_be_saved_with_none(processed: Path) -> None:
     # The forms always send the item list; an empty list for a bill that has none is not a change.
-    assert bill_edit.prepare_edit({"items_json": "[]", "record_hash": "h"}, {}, items=[]) is None
+    assert bill_edit.prepare_edit(Bill(record_hash="h"), {}, items=[]) is None
 
 
 def test_items_that_break_the_total_are_refused(consistent: Path) -> None:

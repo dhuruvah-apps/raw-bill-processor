@@ -30,6 +30,7 @@ from PySide6.QtWidgets import (
 
 from gst_auto.core.secrets import missing_required_secrets, save_settings
 from gst_auto.core.workspace import WORKSPACE
+from gst_auto.models import Bill
 from gst_auto.pipeline import bill_edit, bill_review, exception_review, intake, master_data, tally_export
 from gst_auto.pipeline.bill_checks import NOTE_SEPARATOR
 from gst_auto.ui.bill_edit_dialog import BillEditDialog
@@ -425,14 +426,15 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, text("no_bill_title", self.language), text("no_bill", self.language))
             return
 
+        bill = Bill.from_row(row)
         saved_hash: list[str] = []
 
         def save(changes: dict[str, str], items: list[dict[str, str]]) -> None:
             saved_hash.append(
-                bill_edit.update_bill(self._period(), row["record_hash"], changes, self._operator(), items)
+                bill_edit.update_bill(self._period(), bill.record_hash, changes, self._operator(), items)
             )
 
-        if BillEditDialog(row, self.language, save, self).exec() != QDialog.DialogCode.Accepted:
+        if BillEditDialog(bill, self.language, save, self, notes=bill.review_notes).exec() != QDialog.DialogCode.Accepted:
             return
         self._show_rows(bill_review.pending_bill_rows(self._period()))
         for index, pending in enumerate(self.rows):

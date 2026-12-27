@@ -54,3 +54,12 @@ def test_gui_entry_point_runs_the_selftest_without_starting_the_app(
     assert gui.main(["RawBillProcessor.exe", "--selftest", str(report)]) == 0
 
     assert report.read_text(encoding="utf-8").splitlines()[-1].startswith("PASSED")
+
+
+def test_the_selftest_script_takes_an_optional_report_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    report = tmp_path / "report.txt"
+
+    assert selftest.main([str(report)]) == 0
+
+    assert report.read_text(encoding="utf-8").splitlines()[-1].startswith("PASSED")

@@ -15,7 +15,7 @@
 
     <MajorUpgrade
       DowngradeErrorMessage="A newer version of Raw Bill Processor is already installed." />
-    <MediaTemplate EmbedCab="yes" />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
 
     <Icon Id="DhuruvahAppsIcon" SourceFile="DhuruvahApps.ico" />
     <Property Id="ARPPRODUCTICON" Value="DhuruvahAppsIcon" />
@@ -29,7 +29,7 @@
         <Component Id="MainExecutable" Guid="{27BE2C98-B6C8-4B1B-B43D-CE1CB0B73D57}">
           <File
             Id="RawBillProcessorExe"
-            Source="RawBillProcessor.exe"
+            Source="$(AppDir)\RawBillProcessor.exe"
             KeyPath="no" />
           <RegistryValue
             Root="HKCU"
@@ -85,12 +85,22 @@
       </Directory>
     </StandardDirectory>
 
+    <!-- The rest of the program folder (PyInstaller's _internal tree, several thousand files) is picked up
+         when the installer is built, so it never needs listing by hand. User data (data, GST_Clients, logs,
+         reports, .env) is created by the app at run time and is deliberately not part of the installer. -->
+    <ComponentGroup Id="ProgramFiles" Directory="INSTALLFOLDER">
+      <Files Include="$(AppDir)\**">
+        <Exclude Files="$(AppDir)\RawBillProcessor.exe" />
+      </Files>
+    </ComponentGroup>
+
     <Feature
       Id="MainFeature"
       Title="Raw Bill Processor"
       Description="Desktop GUI, raw bill processing and Tally export"
       Level="1">
       <ComponentRef Id="MainExecutable" />
+      <ComponentGroupRef Id="ProgramFiles" />
       <ComponentRef Id="EnvExample" />
       <ComponentRef Id="DataFolder" />
     </Feature>

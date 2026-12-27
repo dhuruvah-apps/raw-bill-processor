@@ -11,20 +11,20 @@ must be CGST + SGST within the supplier's state or IGST across states. A save th
 from __future__ import annotations
 
 import csv
-import json
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 import pandas as pd
 
 from gst_auto.core.gstin import GSTIN_REGEX, VALID_STATE_CODES
+from gst_auto.models import Bill, LineItem
 from gst_auto.pipeline import bill_amounts, bill_review
 from gst_auto.pipeline.bill_checks import refresh_notes
 from gst_auto.pipeline.intake import make_hash, parse_mixed_dates
 
 if TYPE_CHECKING:
-    from collections.abc import Collection, Iterable, Mapping
+    from collections.abc import Collection, Iterable, Mapping, Sequence
     from pathlib import Path
 
 DETAIL_FIELDS = ("counterparty_gstin", "counterparty_name", "invoice_no", "invoice_date")
@@ -79,35 +79,27 @@ def _unchanged(field: str, new: str, old: str) -> bool:
     return new == old
 
 
-def _current_items(record: Mapping[str, str]) -> list[dict[str, Any]]:
-    try:
-        items = json.loads(record.get("items_json") or "[]")
-    except json.JSONDecodeError:
-        return []
-    return [item for item in items if isinstance(item, dict)] if isinstance(items, list) else []
+def _differs(old: float, new: float) -> bool:
+    return abs(old - new) > NUMBER_TOLERANCE
 
 
-def _number_differs(old: Mapping[str, Any], new: Mapping[str, Any], key: str) -> bool:
-    try:
-        return abs(float(old.get(key) or 0) - float(new.get(key) or 0)) > NUMBER_TOLERANCE
-    except (TypeError, ValueError):
-        return True
-
-
-def _same_item(old: Mapping[str, Any], new: Mapping[str, Any]) -> bool:
-    texts_match = all(
-        str(old.get(key) or "").strip() == str(new.get(key) or "").strip()
-        for key in bill_amounts.ITEM_TEXT_FIELDS
+def _same_item(old: LineItem, new: LineItem) -> bool:
+    texts_match = (
+        old.item_description.strip() == new.item_description.strip()
+        and old.hsn_sac.strip() == new.hsn_sac.strip()
+        and old.unit.strip() == new.unit.strip()
     )
-    return texts_match and not any(_number_differs(old, new, key) for key in bill_amounts.ITEM_NUMBER_FIELDS)
+    numbers = ((old.quantity, new.quantity), (old.rate, new.rate),
+               (old.taxable_value, new.taxable_value), (old.tax_rate, new.tax_rate))
+    return texts_match and not any(_differs(a, b) for a, b in numbers)
 
 
-def _prepare_items(items: list[dict[str, str]] | None, current: Mapping[str, str]) -> list[dict[str, Any]] | None:
+def _prepare_items(items: Sequence[Mapping[str, str]] | None, current: Bill) -> tuple[LineItem, ...] | None:
     """Validated line items, or None when they were not supplied or are the same as before."""
     if items is None:
         return None
-    cleaned = [bill_amounts.clean_item(item) for item in items]
-    old = _current_items(current)
+    cleaned = tuple(bill_amounts.parse_item(item) for item in items)
+    old = current.items
     if not cleaned and old:
         raise ValueError("A bill needs at least one line item.")
     if len(old) == len(cleaned) and all(_same_item(o, n) for o, n in zip(old, cleaned, strict=True)):
@@ -116,38 +108,58 @@ def _prepare_items(items: list[dict[str, str]] | None, current: Mapping[str, str
 
 
 def _merge_items(
-    old_items: list[dict[str, Any]], new_items: list[dict[str, Any]], *, inter_state: bool
-) -> list[dict[str, Any]]:
+    old_items: tuple[LineItem, ...], new_items: tuple[LineItem, ...], *, inter_state: bool
+) -> tuple[LineItem, ...]:
     """Edited items keep what the form does not show (such as cess) and get their GST amounts redone when
     their taxable value or GST rate changed."""
-    merged: list[dict[str, Any]] = []
-    for index, new in enumerate(new_items):
+    merged: list[LineItem] = []
+    for index, item in enumerate(new_items):
         existing = old_items[index] if index < len(old_items) else None
-        item = dict(existing or {})
-        item.update(new)
-        item.setdefault("cess", 0.0)
-        if existing is None or any(_number_differs(existing, new, key) for key in ("taxable_value", "tax_rate")):
-            item.update(bill_amounts.item_tax(new["taxable_value"], new["tax_rate"], inter_state=inter_state))
+        if existing is not None:
+            item = replace(item, cgst=existing.cgst, sgst=existing.sgst, igst=existing.igst, cess=existing.cess)
+        if (
+            existing is None
+            or _differs(existing.taxable_value, item.taxable_value)
+            or _differs(existing.tax_rate, item.tax_rate)
+        ):
+            split = bill_amounts.item_tax(item.taxable_value, item.tax_rate, inter_state=inter_state)
+            item = replace(item, cgst=split.cgst, sgst=split.sgst, igst=split.igst)
         merged.append(item)
-    return merged
+    return tuple(merged)
 
 
-def _check_amounts(record: Mapping[str, str], origin: str) -> None:
+def _check_amounts(bill: Bill, origin: str) -> None:
     """Refuse amounts that would leave the bill inconsistent."""
+    amounts = bill.amounts
     errors: list[str] = []
-    if bill_amounts.parse_amount(record.get("taxable_value"), "Taxable value") <= 0:
+    if amounts.taxable_value <= 0:
         errors.append("The taxable value must be greater than zero.")
-    grand_total = bill_amounts.parse_amount(record.get("grand_total"), "Total")
-    if grand_total <= 0:
+    if amounts.grand_total <= 0:
         errors.append("The total must be greater than zero.")
-    errors.extend(bill_amounts.tax_split_errors(record, origin))
-    if grand_total > 0 and not bill_amounts.total_matches(record):
+    errors.extend(bill_amounts.tax_split_errors(amounts, bill.pos_state_code, origin))
+    if amounts.grand_total > 0 and not bill_amounts.total_matches(amounts):
         errors.append(
-            f"The total {grand_total:.2f} does not equal the taxable value plus taxes "
-            f"({bill_amounts.parts_total(record):.2f})."
+            f"The total {amounts.grand_total:.2f} does not equal the taxable value plus taxes "
+            f"({bill_amounts.parts_total(amounts):.2f})."
         )
     if errors:
         raise ValueError("\n".join(errors))
+
+
+def _apply(bill: Bill, cleaned: Mapping[str, str]) -> Bill:
+    """The bill with the cleaned (stored-form) values put in."""
+    amounts = replace(bill.amounts, **{f: float(v) for f, v in cleaned.items() if f in bill_amounts.AMOUNT_FIELDS})
+    return replace(
+        bill,
+        amounts=amounts,
+        counterparty_gstin=cleaned.get("counterparty_gstin", bill.counterparty_gstin),
+        counterparty_name=cleaned.get("counterparty_name", bill.counterparty_name),
+        invoice_no=cleaned.get("invoice_no", bill.invoice_no),
+        invoice_date=cleaned.get("invoice_date", bill.invoice_date),
+        hsn_sac=cleaned.get("hsn_sac", bill.hsn_sac),
+        pos_state_code=cleaned.get("pos_state_code", bill.pos_state_code),
+        supply_direction=cleaned.get("supply_direction", bill.supply_direction),
+    )
 
 
 def _log_edits(processed_dir: Path, rows: list[dict[str, str]]) -> None:
@@ -164,61 +176,59 @@ def _log_edits(processed_dir: Path, rows: list[dict[str, str]]) -> None:
 class PreparedEdit:
     """A validated correction, ready to be written."""
 
-    updated: dict[str, str]  # the whole record after the change, with its new record_hash
+    updated: Bill  # the whole bill after the change, with its new record_hash
     cleaned: dict[str, str]  # only the fields that changed, in their stored form
-    items: list[dict[str, Any]] | None  # the new line items, or None when they are unchanged
+    items: tuple[LineItem, ...] | None  # the new line items, or None when they are unchanged
     money_changed: bool  # amounts, place of supply or items changed, so the consistency rules were applied
     new_hash: str
 
 
 def prepare_edit(
-    current: Mapping[str, str],
+    current: Bill,
     changes: Mapping[str, str],
-    items: list[dict[str, str]] | None = None,
+    items: Sequence[Mapping[str, str]] | None = None,
     *,
     taken_hashes: Collection[str] = (),
     editable: Iterable[str] = EDITABLE_FIELDS,
 ) -> PreparedEdit | None:
-    """Validate a correction to one bill record without writing anything. None when nothing changes.
+    """Validate a correction to one bill without writing anything. None when nothing changes.
 
-    `taken_hashes` are the record hashes already in use, so a correction cannot duplicate another bill.
+    `changes` and `items` are the text typed into the edit form. `taken_hashes` are the record hashes already
+    in use, so a correction cannot duplicate another bill.
     Raises ValueError for a value that is not acceptable or amounts that would be inconsistent.
     """
     unknown = set(changes) - set(editable)
     if unknown:
         raise ValueError(f"These details cannot be edited: {', '.join(sorted(unknown))}")
 
+    stored = current.to_row()
     cleaned = {field: _clean_value(field, value) for field, value in changes.items()}
-    cleaned = {f: v for f, v in cleaned.items() if not _unchanged(f, v, current.get(f, ""))}
+    cleaned = {f: v for f, v in cleaned.items() if not _unchanged(f, v, stored[f])}
 
     new_items = _prepare_items(items, current)
     if new_items is not None and "taxable_value" not in cleaned:
-        from_items = bill_amounts.money(round(sum(item["taxable_value"] for item in new_items), 2))
-        if not _unchanged("taxable_value", from_items, current.get("taxable_value", "")):
+        from_items = bill_amounts.money(round(sum(item.taxable_value for item in new_items), 2))
+        if not _unchanged("taxable_value", from_items, stored["taxable_value"]):
             cleaned["taxable_value"] = from_items
     if not cleaned and new_items is None:
         return None
 
-    updated = {**current, **cleaned}
+    updated = _apply(current, cleaned)
     money_changed = new_items is not None or any(field in MONEY_FIELDS for field in cleaned)
     if money_changed:
-        origin = bill_amounts.origin_state(
-            updated["supply_direction"], updated["client_gstin"], updated["counterparty_gstin"]
-        )
+        origin = bill_amounts.origin_state(updated.supply_direction, updated.client_gstin, updated.counterparty_gstin)
         if new_items is not None:
-            inter_state = bill_amounts.is_inter_state(updated.get("pos_state_code", ""), origin)
-            merged = _merge_items(_current_items(current), new_items, inter_state=inter_state)
-            updated["items_json"] = json.dumps(merged, ensure_ascii=False)
+            inter_state = bill_amounts.is_inter_state(updated.pos_state_code, origin)
+            updated = replace(updated, items=_merge_items(current.items, new_items, inter_state=inter_state))
         _check_amounts(updated, origin)
 
     new_hash = make_hash(
-        updated["client_gstin"], updated["supply_direction"],
-        updated["counterparty_gstin"], updated["invoice_no"], updated["return_period"],
+        updated.client_gstin, updated.supply_direction, updated.counterparty_gstin, updated.invoice_no,
+        updated.return_period,
     )
-    if new_hash != current.get("record_hash") and new_hash in taken_hashes:
+    if new_hash != current.record_hash and new_hash in taken_hashes:
         raise ValueError("Another bill with the same GSTIN and invoice number already exists for this period.")
-    updated["record_hash"] = new_hash
-    return PreparedEdit(updated, cleaned, new_items, money_changed, new_hash)
+    return PreparedEdit(replace(updated, record_hash=new_hash), cleaned, new_items, money_changed, new_hash)
 
 
 def update_bill(
@@ -226,7 +236,7 @@ def update_bill(
     record_hash: str,
     changes: dict[str, str],
     operator: str = "",
-    items: list[dict[str, str]] | None = None,
+    items: Sequence[Mapping[str, str]] | None = None,
 ) -> str:
     """Apply corrections to one pending bill and return its (possibly new) record hash.
 
@@ -259,28 +269,30 @@ def update_bill(
         in_canonical = canonical["record_hash"] == record_hash
         if not in_canonical.any():
             raise ValueError("The bill could not be found in the processed bills.")
-        current = {str(k): str(v) for k, v in canonical.loc[in_canonical].iloc[0].items()}
+        stored = {str(k): str(v) for k, v in canonical.loc[in_canonical].iloc[0].items()}
+        current = Bill.from_row(stored)
 
         prepared = prepare_edit(current, changes, items, taken_hashes=set(canonical["record_hash"]))
         if prepared is None:
             return record_hash
-        updated, cleaned, new_items = prepared.updated, prepared.cleaned, prepared.items
-        new_hash, return_period = prepared.new_hash, current["return_period"]
-        updated["review_notes"] = refresh_notes(
-            current.get("review_notes", ""), updated, return_period, include_amounts=prepared.money_changed
+        cleaned, new_items, new_hash = prepared.cleaned, prepared.items, prepared.new_hash
+        updated = replace(
+            prepared.updated,
+            review_notes=refresh_notes(current.review_notes, prepared.updated, include_amounts=prepared.money_changed),
         )
+        written = updated.to_row()
         columns = (*cleaned, "record_hash", "review_notes", *(("items_json",) if new_items is not None else ()))
         for frame, mask, path in ((canonical, in_canonical, canonical_file), (queue, in_queue, queue_file)):
             if "review_notes" not in frame.columns:
                 frame["review_notes"] = ""
             for column in columns:
-                frame.loc[mask, column] = updated[column]
+                frame.loc[mask, column] = written[column]
             frame.to_csv(path, index=False)
 
         stamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        logged = {field: (current.get(field, ""), value) for field, value in cleaned.items()}
+        logged = {field: (stored.get(field, ""), value) for field, value in cleaned.items()}
         if new_items is not None:
-            logged["items_json"] = (current.get("items_json", ""), updated["items_json"])
+            logged["items_json"] = (stored.get("items_json", ""), written["items_json"])
         _log_edits(processed, [
             {
                 "edited_at": stamp, "operator": operator, "old_hash": record_hash, "new_hash": new_hash,

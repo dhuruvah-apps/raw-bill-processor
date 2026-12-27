@@ -24,6 +24,7 @@ from gst_auto.core.exceptions_util import clear_intake_failure, record_intake_fa
 from gst_auto.core.gstin import repair_gstin
 from gst_auto.core.log_config import setup_logging
 from gst_auto.core.workspace import CLIENTS_DIR
+from gst_auto.models import Bill
 from gst_auto.pipeline.bill_checks import client_match, review_notes
 from gst_auto.pipeline.image_prep import prepare_image
 from gst_auto.pipeline.invoice_pages import as_invoice_list, merge_pages
@@ -340,6 +341,10 @@ def _rows(frame: pd.DataFrame) -> list[pd.Series[Any]]:
     return [frame.iloc[position] for position in range(len(frame))]
 
 
+def _bill(row: pd.Series[Any]) -> Bill:
+    return Bill.from_row({str(key): value for key, value in row.items()})
+
+
 def _party_name(row: pd.Series[Any]) -> str:
     """The other party's name: the buyer's on a sale, the seller's on a purchase, else what was extracted."""
     direction, buyer, seller = row["supply_direction"], row["buyer_name"], row["seller_name"]
@@ -400,7 +405,7 @@ def validate_row(row: pd.Series[Any]) -> str:
     if cp_gstin and not GSTIN_REGEX.match(cp_gstin):
         reasons.append("INVALID_GSTIN_FORMAT")
 
-    wrong_client, _ = client_match(row)
+    wrong_client, _ = client_match(_bill(row))
     if wrong_client:
         reasons.append(wrong_client)
 
@@ -641,7 +646,7 @@ def process_single_file(file_path: Path) -> None:
         ]
 
         df["review_notes"] = [
-            review_notes(row, return_period, gstin_note)
+            review_notes(_bill(row), gstin_note)
             for row, gstin_note in zip(_rows(df), gstin_notes, strict=True)
         ]
         df["exception_reason"] = df.apply(validate_row, axis=1)
