@@ -90,7 +90,9 @@ def test_manage_dialog_lists_searches_and_edits_records(
 
     dialog.search.setText("other")
     assert dialog.table.rowCount() == 1
-    assert dialog.table.item(0, 1).text() == "Other Traders"
+    name_item = dialog.table.item(0, 1)
+    assert name_item is not None
+    assert name_item.text() == "Other Traders"
 
     dialog.table.selectRow(0)
     record = dialog._selected()

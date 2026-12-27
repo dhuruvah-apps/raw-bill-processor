@@ -21,6 +21,7 @@ from watchdog.observers import Observer
 from gst_auto.core.exceptions_util import clear_intake_failure, record_intake_failure, resolve_intake_exceptions
 from gst_auto.core.log_config import setup_logging
 from gst_auto.core.workspace import CLIENTS_DIR
+from gst_auto.pipeline.image_prep import prepare_image
 
 # ================= CONFIGURATION =================
 BASE_DIR = CLIENTS_DIR
@@ -163,7 +164,8 @@ def call_gemini_with_retry(image_path: Path | None = None, text_payload: str | N
     contents: list[types.PartUnionDict] = [EXTRACTION_PROMPT]
     img: Image.Image | None = None
     if image_path:
-        img = Image.open(image_path)
+        with Image.open(image_path) as source:
+            img = prepare_image(source)
         contents.append(img)
     elif text_payload:
         contents.append(text_payload)

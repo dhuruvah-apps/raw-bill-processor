@@ -8,7 +8,10 @@ Drop camera images, PDF scans or spreadsheets into a client's folder:
 GST_Clients\<code>_<GSTIN>\<financial year>\<period>\01_Raw_Uploads\
 ```
 
-Gemini extracts invoice fields and line items from handwritten or printed bills. Deterministic enrichment
+Gemini extracts invoice fields and line items from handwritten or printed bills. Before a photo or scan is
+sent, it is cleaned up automatically: turned upright using its camera orientation, straightened if tilted,
+contrast-boosted and shrunk to at most 2400 pixels on its longest side. Your original file is never altered
+(it is archived as uploaded). Deterministic enrichment
 then fills in:
 
 - state codes, from the GSTIN;
