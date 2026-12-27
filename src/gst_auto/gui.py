@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import sys
+from pathlib import Path
 
 from PySide6.QtWidgets import QApplication
 
@@ -12,6 +13,13 @@ from gst_auto.ui.main_window import MainWindow
 
 
 def main(argv: list[str] | None = None) -> int:
+    args = sys.argv if argv is None else argv
+    if "--selftest" in args:  # checks the program itself; touches no workspace files
+        from gst_auto.selftest import run
+
+        position = args.index("--selftest") + 1
+        return run(Path(args[position]) if position < len(args) else None)
+
     ensure_workspace_files()
     setup_logging()
     load_secrets_if_available()

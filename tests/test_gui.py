@@ -5,7 +5,7 @@ from typing import TYPE_CHECKING
 
 import pandas as pd
 import pytest
-from PySide6.QtWidgets import QApplication, QDialog, QInputDialog, QMessageBox
+from PySide6.QtWidgets import QApplication, QDialog, QInputDialog, QLineEdit, QMessageBox, QTableWidget
 
 from gst_auto.core import exceptions_util
 from gst_auto.core.secrets import missing_required_secrets
@@ -203,7 +203,9 @@ def test_edit_dialog_recalculates_amounts_from_the_items(monkeypatch: pytest.Mon
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
     app = QApplication.instance() or QApplication([])
     dialog = BillEditDialog(EDIT_ROW, "en", lambda _c, _i: None)
-    dialog.items_table.item(0, 5).setText("2000")  # type: ignore[union-attr]  # taxable value of the item
+    taxable_cell = dialog.items_table.item(0, 5)  # the item's taxable value
+    assert taxable_cell is not None
+    taxable_cell.setText("2000")
 
     dialog._recalculate_from_items()  # supplier in 27, place of supply 33: inter-state, so IGST
 
@@ -215,6 +217,12 @@ def test_edit_dialog_recalculates_amounts_from_the_items(monkeypatch: pytest.Mon
     assert (dialog.inputs["cgst"].text(), dialog.inputs["sgst"].text(), dialog.inputs["igst"].text()) == (
         "180.00", "180.00", "0.00")
     assert app is not None
+
+
+def _cell(table: QTableWidget, row: int, column: int) -> str:
+    item = table.item(row, column)
+    assert item is not None
+    return item.text()
 
 
 @pytest.fixture
@@ -243,7 +251,7 @@ def test_exceptions_dialog_lists_held_bills_and_failed_files(held: Workspace) ->
     reason = dialog.bills_table.item(0, 5)
     assert reason is not None
     assert (reason.text(), reason.toolTip()) == ("The invoice number is missing", "MISSING_INVOICE_NO")
-    assert [dialog.files_table.item(0, c).text() for c in (0, 1, 3)] == ["C999", "scan.pdf", "429 rate limit"]  # type: ignore[union-attr]
+    assert [_cell(dialog.files_table, 0, c) for c in (0, 1, 3)] == ["C999", "scan.pdf", "429 rate limit"]
     assert dialog.retry_button.isEnabled()
     assert not ExceptionsDialog("11-2026", "en", "Op", can_retry=False).retry_button.isEnabled()
     assert app is not None
@@ -458,7 +466,9 @@ def test_manage_dialog_lists_searches_and_edits_records(
     form = RecordDialog(master_data.CLIENTS, "en", record)
     assert not form.inputs["gstin"].isEnabled()  # locked on an existing record
     assert form.inputs["legal_name"].isEnabled()
-    form.inputs["legal_name"].setText("Other Traders Renamed")  # type: ignore[union-attr]
+    name_field = form.inputs["legal_name"]
+    assert isinstance(name_field, QLineEdit)  # the filing frequency is the only drop-down
+    name_field.setText("Other Traders Renamed")
     form.accept()
     dialog._reload()
 

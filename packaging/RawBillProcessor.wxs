@@ -10,7 +10,7 @@
     Compressed="yes">
 
     <SummaryInformation
-      Description="Raw bill processing, operator approval and Tally export"
+      Description="Raw bill processing and operator approval"
       Manufacturer="Dhuruvah Apps" />
 
     <MajorUpgrade

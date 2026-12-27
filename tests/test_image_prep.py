@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import io
+from types import SimpleNamespace
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -13,6 +14,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     import pytest
+    from google.genai import types
 
 
 def _bill(size: tuple[int, int] = (900, 1200)) -> Image.Image:
@@ -93,12 +95,12 @@ def test_input_image_is_not_modified_or_closed() -> None:
 def test_gemini_receives_the_prepared_image(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     source = tmp_path / "bill.png"
     Image.new("RGB", (4000, 3000), "white").save(source)
-    sent: list[Image.Image] = []
+    sent: list[types.Content] = []
 
     class FakeModels:
-        def generate_content(self, *, contents: list[object], **_: object) -> object:
-            sent.extend(part for part in contents if isinstance(part, Image.Image))
-            return type("Response", (), {"text": "{}"})()
+        def generate_content(self, *, contents: list[types.Content], **_: object) -> SimpleNamespace:
+            sent.extend(contents)
+            return SimpleNamespace(text="{}")
 
     class FakeClient:
         models = FakeModels()
@@ -108,5 +110,14 @@ def test_gemini_receives_the_prepared_image(tmp_path: Path, monkeypatch: pytest.
 
     intake.call_gemini_with_retry(image_path=source)
 
-    assert len(sent) == 1
-    assert max(sent[0].size) == image_prep.MAX_SIDE
+    (content,) = sent
+    assert content.role == "user"
+    prompt, picture = content.parts or (None, None)
+    assert prompt is not None
+    assert prompt.text == intake.EXTRACTION_PROMPT
+    assert picture is not None
+    assert picture.inline_data is not None
+    assert picture.inline_data.mime_type == "image/png"
+    assert picture.inline_data.data is not None
+    with Image.open(io.BytesIO(picture.inline_data.data)) as received:
+        assert max(received.size) == image_prep.MAX_SIDE

@@ -28,8 +28,30 @@ installer, EXE properties and file names follow it.
 
     This produces `dist\RawBillProcessor.exe`, `dist\RawBillProcessor-<version>.msi` and a release ZIP.
 
+    Right after PyInstaller, the script runs the packaged exe's own **self-check**
+    (`RawBillProcessor.exe --selftest <report-file>`: opening a PDF, loading every image format, reading
+    spreadsheets, the Gemini client set-up, the Tally XML and the main window; no network or API keys). If any
+    check fails, the build stops and no installer is made, so a bundle that was trimmed too far can never be
+    shipped. The check's result is printed, and the exe's size is shown in MB.
+
 !!! warning
     Installed copies only upgrade to a **higher** version, so always bump before building a release.
+
+## Keeping the bundle small
+
+`packaging\RawBillProcessor.spec` leaves out what the app never uses: development tools reached through
+optional imports (`pytest`, `mypy`, `setuptools`, ...), the Qt modules for QML, PDF viewing, OpenGL, SVG and
+networking, Qt's own translations, and pymupdf's layout models and C++ development files. The build prints how
+much it left out. This took the exe from about 150 MB to about 85 MB and the window opens roughly a third faster.
+
+When adding to the exclusion lists:
+
+1. Exclude one group at a time and rebuild with `poetry run build-app`; the self-check must still pass.
+2. Do not trust a successful build on its own: a missing plugin or an optional import only fails when the
+   packaged exe runs. If you add a feature that uses something new (another image format, a new library), add
+   it to `src\gst_auto\selftest.py` so the build covers it.
+3. Some exclusions look safe and are not. `pandas._testing` must stay, because `import pandas` itself imports
+   it; leaving it out stops the app from starting.
 
 ## Code signing
 

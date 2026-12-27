@@ -76,6 +76,20 @@ $ExePath = Join-Path $Root "dist\RawBillProcessor.exe"
 if (-not (Test-Path $ExePath)) {
     throw "Build did not create $ExePath."
 }
+Write-Host ("RawBillProcessor.exe is {0} MB" -f [math]::Round((Get-Item -LiteralPath $ExePath).Length / 1MB, 1)) -ForegroundColor Green
+
+# A trimmed or otherwise broken bundle passes every ordinary test, so run the packaged exe's own self-check
+# (no network or API keys needed) and stop here rather than build an installer from it.
+$SelfTestReport = Join-Path $Root "dist\selftest.txt"
+Remove-Item -LiteralPath $SelfTestReport -Force -ErrorAction SilentlyContinue
+$SelfTest = Start-Process -FilePath $ExePath -ArgumentList @("--selftest", "`"$SelfTestReport`"") -Wait -PassThru
+if ($SelfTest.ExitCode -ne 0) {
+    if (Test-Path $SelfTestReport) {
+        Get-Content -LiteralPath $SelfTestReport | Write-Host
+    }
+    throw "The packaged exe failed its self-test (exit code $($SelfTest.ExitCode)). No installer was built."
+}
+Write-Host ("[OK] Self-test: " + (Get-Content -LiteralPath $SelfTestReport -Tail 1)) -ForegroundColor Green
 
 Copy-Item -LiteralPath (Join-Path $Root ".env.example") -Destination (Join-Path $Root "dist\.env.example") -Force
 

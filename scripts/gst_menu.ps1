@@ -42,7 +42,7 @@ function Pause-Menu {
 while ($true) {
     Clear-Host
     Write-Host "==================================================================" -ForegroundColor Cyan
-    Write-Host "             RAW BILL PROCESSING & TALLY EXPORT                    " -ForegroundColor Cyan
+    Write-Host "             RAW BILL PROCESSING                                   " -ForegroundColor Cyan
     Write-Host "==================================================================" -ForegroundColor Cyan
     Write-Host "  Active Return Period : " -NoNewline
     Write-Host "$Period" -ForegroundColor Yellow -NoNewline

@@ -2,7 +2,7 @@
 
 LANGUAGE_TEXTS = {
     "en": {
-        "window_title": "Raw Bill Processing & Tally Export",
+        "window_title": "Raw Bill Processing",
         "period": "Period",
         "operator": "Operator",
         "language": "Language",
@@ -168,7 +168,7 @@ LANGUAGE_TEXTS = {
         "gst": "GST",
     },
     "ta": {
-        "window_title": "மூல பில் செயலாக்கம் & Tally ஏற்றுமதி",
+        "window_title": "மூல பில் செயலாக்கம்",
         "period": "காலம்",
         "operator": "ஆபரேட்டர்",
         "language": "மொழி",

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import os
 import re
@@ -8,8 +9,9 @@ import shutil
 import sys
 import time
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, TypeGuard
 
+import numpy as np
 import pandas as pd
 import pymupdf  # PyMuPDF
 from google import genai
@@ -90,7 +92,7 @@ HEADER_MAP = {
     "invoice value": "grand_total",
 }
 
-INVOICE_SCHEMA = {
+INVOICE_SCHEMA: types.Schema = types.Schema.model_validate({
     "type": "OBJECT",
     "properties": {
         "is_continuation": {
@@ -140,10 +142,10 @@ INVOICE_SCHEMA = {
         },
     },
     "required": ["invoice_no", "invoice_date", "items", "is_continuation"],
-}
+})
 
 # The model returns every invoice it sees: a page can hold several bills, and an invoice can run over pages.
-GST_SCHEMA = {
+GST_SCHEMA: types.Schema = types.Schema.model_validate({
     "type": "OBJECT",
     "properties": {
         "invoices": {
@@ -154,7 +156,7 @@ GST_SCHEMA = {
         },
     },
     "required": ["invoices"],
-}
+})
 
 EXTRACTION_PROMPT = """
 Extract Indian GST invoice/receipt fields accurately from this document page.
@@ -193,6 +195,13 @@ def get_ai_client() -> genai.Client:
     return _ai_client
 
 
+def _image_part(image: Image.Image) -> types.Part:
+    """The image as a PNG part, which is what the SDK itself sends for an image that has no source file."""
+    buffer = io.BytesIO()
+    image.save(buffer, "PNG")
+    return types.Part.from_bytes(data=buffer.getvalue(), mime_type="image/png")
+
+
 def call_gemini_with_retry(
     image_path: Path | None = None,
     text_payload: str | None = None,
@@ -202,14 +211,17 @@ def call_gemini_with_retry(
     """Read one page or image. The result is ``{"invoices": [...]}``; `page_label` ("page 2 of 3") helps the
     model recognise a continuation page."""
     prompt = EXTRACTION_PROMPT + (f"\nThis is {page_label} of a multi-page document.\n" if page_label else "")
-    contents: list[types.PartUnionDict] = [prompt]
-    img: Image.Image | None = None
+    parts: list[types.Part] = [types.Part(text=prompt)]
     if image_path:
         with Image.open(image_path) as source:
-            img = prepare_image(source)
-        contents.append(img)
+            prepared = prepare_image(source)
+        try:
+            parts.append(_image_part(prepared))
+        finally:
+            prepared.close()
     elif text_payload:
-        contents.append(text_payload)
+        parts.append(types.Part(text=text_payload))
+    contents = [types.Content(role="user", parts=parts)]
 
     for attempt in range(1, retries + 1):
         try:
@@ -223,8 +235,6 @@ def call_gemini_with_retry(
                     temperature=0.0,
                 ),
             )
-            if img:
-                img.close()
             if response.text is None:
                 raise TypeError("the JSON object must be str, bytes or bytearray, not NoneType")
             data: dict[str, Any] = json.loads(response.text)
@@ -235,8 +245,6 @@ def call_gemini_with_retry(
                 print(f"[Rate Limit] Sleeping {wait}s before retry {attempt}/{retries}...")
                 time.sleep(wait)
             else:
-                if img:
-                    img.close()
                 raise
     raise ValueError("retries must be at least 1")
 
@@ -305,13 +313,50 @@ def _invoices_frame(pages: list[list[dict[str, Any]]]) -> pd.DataFrame:
         print(f"  -> {len(pages)} pages: {found} invoice part(s) joined into {len(invoices)} invoice(s)")
     return pd.DataFrame(invoices)
 
+def _is_float(value: object) -> TypeGuard[float | np.floating[Any]]:
+    return isinstance(value, float | np.floating)
+
+
+def _is_missing(value: object) -> bool:
+    """True for None, NaN, NaT and pd.NA: what pandas treats as a missing value.
+
+    pd.isna() answers with an array for some inputs, which makes it unusable as a plain yes/no test.
+    """
+    if value is None or value is pd.NaT or value is pd.NA:
+        return True
+    return _is_float(value) and bool(np.isnan(value))
+
+
+def _is_list(value: object) -> TypeGuard[list[object]]:
+    return isinstance(value, list)
+
+
+def _is_str_dict(value: object) -> TypeGuard[dict[str, Any]]:
+    return isinstance(value, dict)
+
+
+def _rows(frame: pd.DataFrame) -> list[pd.Series[Any]]:
+    """The rows of a frame as Series (iterrows is deprecated, and DataFrame.apply hides the row type)."""
+    return [frame.iloc[position] for position in range(len(frame))]
+
+
+def _party_name(row: pd.Series[Any]) -> str:
+    """The other party's name: the buyer's on a sale, the seller's on a purchase, else what was extracted."""
+    direction, buyer, seller = row["supply_direction"], row["buyer_name"], row["seller_name"]
+    if direction == "SALES" and buyer:
+        return str(buyer)
+    if direction == "PURCHASE" and seller:
+        return str(seller)
+    return str(row["counterparty_name"])
+
+
 def classify_direction_and_counterparty(row: pd.Series[Any], file_hint: str) -> tuple[str, str]:
     def clean_gstin(val: object) -> str:
-        s = "" if pd.isna(val) else str(val).strip().upper()
+        s = "" if _is_missing(val) else str(val).strip().upper()
         return "" if s in {"NAN", "NONE", "NULL"} else s
 
     client_gstin = clean_gstin(row.get("client_gstin"))
-    explicit_dir = "" if pd.isna(row.get("supply_direction")) else str(row.get("supply_direction")).strip().upper()
+    explicit_dir = "" if _is_missing(row.get("supply_direction")) else str(row.get("supply_direction")).strip().upper()
     seller = clean_gstin(row.get("seller_gstin"))
     buyer = clean_gstin(row.get("buyer_gstin"))
     cp = clean_gstin(row.get("counterparty_gstin"))
@@ -397,13 +442,13 @@ def parse_mixed_dates(series: pd.Series[Any]) -> pd.Series[str]:
     return formatted
 
 def _clean_text(value: object) -> str:
-    if pd.isna(value):
+    if _is_missing(value):
         return ""
     text = str(value).strip()
     return "" if text.upper() in {"NAN", "NONE", "NULL"} else text
 
 def _number(value: object) -> float:
-    if pd.isna(value) or str(value).strip() == "":
+    if _is_missing(value) or str(value).strip() == "":
         return 0.0
     number = pd.to_numeric(str(value), errors="coerce")
     return float(number) if pd.notna(number) else 0.0
@@ -438,9 +483,9 @@ def gstin_state_code(gstin: object) -> str:
     return clean[:2] if len(clean) >= 2 and clean[:2].isdigit() else ""
 
 def _items_from_row(row: pd.Series[Any]) -> list[dict[str, Any]]:
-    items = row.get("items")
-    if isinstance(items, list):
-        parsed = [dict(item) for item in items if isinstance(item, dict)]
+    items: object = row.get("items")
+    if _is_list(items):
+        parsed = [dict(item) for item in items if _is_str_dict(item)]
         if parsed:
             for item in parsed:
                 item["taxable_value"] = _item_taxable(item)
@@ -578,27 +623,26 @@ def process_single_file(file_path: Path) -> None:
         for col in ["taxable_value", "cgst", "sgst", "igst", "cess", "grand_total"]:
             df[col] = pd.to_numeric(column(col, 0).tolist(), errors="coerce")
 
-        classified = df.apply(lambda r: classify_direction_and_counterparty(r, file_hint), axis=1)
-        df["supply_direction"] = [c[0] for c in classified]
-        repaired = [repair_gstin(str(c[1])) for c in classified]
+        classified = [classify_direction_and_counterparty(row, file_hint) for row in _rows(df)]
+        df["supply_direction"] = [direction for direction, _ in classified]
+        repaired = [repair_gstin(counterparty) for _, counterparty in classified]
         df["counterparty_gstin"] = [gstin for gstin, _ in repaired]
         gstin_notes = [note for _, note in repaired]
-        df["counterparty_name"] = df.apply(
-            lambda r: r["buyer_name"] if r["supply_direction"] == "SALES" and r["buyer_name"]
-            else r["seller_name"] if r["supply_direction"] == "PURCHASE" and r["seller_name"]
-            else r["counterparty_name"],
-            axis=1,
-        )
-        df = df.apply(lambda r: enrich_bill_row(r, client_gstin), axis=1)
+        df["counterparty_name"] = [_party_name(row) for row in _rows(df)]
 
-        df["record_hash"] = df.apply(
-            lambda r: make_hash(r["client_gstin"], r["supply_direction"], r["counterparty_gstin"], r["invoice_no"], return_period),
-            axis=1,
-        )
+        def enrich(row: pd.Series[Any]) -> pd.Series[Any]:
+            return enrich_bill_row(row, client_gstin)
+
+        df = df.apply(enrich, axis=1)
+
+        df["record_hash"] = [
+            make_hash(row["client_gstin"], row["supply_direction"], row["counterparty_gstin"], row["invoice_no"], return_period)
+            for row in _rows(df)
+        ]
 
         df["review_notes"] = [
             review_notes(row, return_period, gstin_note)
-            for (_, row), gstin_note in zip(df.iterrows(), gstin_notes, strict=True)
+            for row, gstin_note in zip(_rows(df), gstin_notes, strict=True)
         ]
         df["exception_reason"] = df.apply(validate_row, axis=1)
         for extra in EXCEPTION_EXTRA_COLUMNS:
