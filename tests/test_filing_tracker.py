@@ -74,6 +74,8 @@ def iso(offset_days: int) -> str:
         ("09-2026", "GSTR3B", "QRMP", OTHER_STATE_GSTIN, date(2026, 10, 24)),
         ("09-2026", "GSTR3B", "Monthly", OTHER_STATE_GSTIN, date(2026, 10, 20)),
         ("03-2027", "GSTR3B", "QRMP", GSTIN, date(2027, 4, 22)),
+        ("09-2026", "GSTR1", "Quarterly", GSTIN, date(2026, 10, 13)),  # what the master data stores
+        ("09-2026", "GSTR3B", "Quarterly", OTHER_STATE_GSTIN, date(2026, 10, 24)),
     ],
 )
 def test_statutory_due_date(period: str, rtype: str, freq: str, gstin: str, expected: date) -> None:
@@ -133,6 +135,12 @@ def test_sync_filing_register_creates_row_per_client_period_and_return(tracker: 
     assert list(saved.columns) == list(df.columns)
     assert saved[saved["gstin"] == OTHER_STATE_GSTIN]["return_type"].tolist() == ["GSTR1", "GSTR1", "GSTR3B"]
     assert (tracker.clients / f"C999_{GSTIN}" / FY / "10-2026" / "08_Filed_Acknowledgments").is_dir()
+
+
+def test_a_quarterly_client_gets_the_same_returns_as_a_qrmp_one(tracker: Workspace) -> None:
+    df = ft.sync_filing_register([client("Quarterly", OTHER_STATE_GSTIN, "C998")], ["10-2026", "12-2026"])
+
+    assert df["return_type"].tolist() == ["GSTR1", "GSTR1", "GSTR3B"]  # GSTR-3B only in the quarter-end month
 
 
 def test_sync_filing_register_statuses_and_late_fees(tracker: Workspace) -> None:

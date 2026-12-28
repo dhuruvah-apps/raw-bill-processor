@@ -10,7 +10,7 @@ from typing import Any, TypedDict
 
 import pandas as pd
 
-from gst_auto.core import data_paths, report_paths
+from gst_auto.core import data_paths, periods, report_paths
 from gst_auto.core.log_config import setup_logging
 from gst_auto.core.mail import gmail_credentials, open_smtp, practice_name
 from gst_auto.core.periods import financial_year, fy_periods
@@ -90,7 +90,7 @@ def get_statutory_due_date(period: str, return_type: str, freq: str, gstin: str)
     m_str, y_str = period.split("-")
     m, y = int(m_str), int(y_str)
     next_m, next_y = next_month_year(m, y)
-    is_qrmp = freq.strip().upper() == "QRMP"
+    is_qrmp = periods.is_quarterly(freq)
     state_code = gstin[:2]
 
     if return_type == "GSTR1":
@@ -215,7 +215,7 @@ def sync_filing_register(clients: list[dict[str, str]], target_periods: list[str
 
         for period in target_periods:
             m_int = int(period.split("-")[0])
-            ret_types = ["GSTR1", "GSTR3B"] if (freq.upper() != "QRMP" or m_int in QRMP_QUARTER_END_MONTHS) else ["GSTR1"]
+            ret_types = ["GSTR1", "GSTR3B"] if (not periods.is_quarterly(freq) or m_int in QRMP_QUARTER_END_MONTHS) else ["GSTR1"]
             metrics = load_period_metrics(code, gstin, period)
 
             ack_dir = BASE_DIR / f"{code}_{gstin}" / financial_year(period) / period / "08_Filed_Acknowledgments"

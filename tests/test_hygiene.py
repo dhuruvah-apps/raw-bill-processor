@@ -323,6 +323,21 @@ def test_an_approved_only_run_with_nothing_approved_says_so(hy: ModuleType, work
     assert (result.status, result.not_approved, report.checked) == (hygiene.NONE_APPROVED, 1, 0)
 
 
+def test_files_from_an_earlier_run_are_removed_when_nothing_is_approved_any_more(hy: ModuleType, workspace: Workspace) -> None:
+    client = Client(workspace)
+    client.write_canonical(canon_row("S-1"), purchase_row("P-1"))
+    approve(client, "hash-S-1", "hash-P-1")
+    hy.run_hygiene_for_period(PERIOD, approved_only=True)
+    assert (client.proc / "sales_hygiene_passed.csv").exists()
+
+    approve(client)  # every approval is withdrawn
+    report = hy.run_hygiene_for_period(PERIOD, approved_only=True)
+
+    assert report.clients[0].status == hygiene.NONE_APPROVED
+    for name in hygiene.PASSED_FILES:
+        assert not (client.proc / name).exists()  # a stale sales file must never feed a return
+
+
 def test_a_period_in_the_next_financial_year_uses_its_own_folders(hy: ModuleType, workspace: Workspace) -> None:
     folder = workspace.period_dir(period="04-2027", fy="2027-28") / "02_Processed"
     folder.mkdir()

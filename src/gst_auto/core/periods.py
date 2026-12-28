@@ -11,6 +11,11 @@ def is_period(value: str) -> bool:
     return PERIOD_PATTERN.match(value) is not None
 
 
+def is_quarterly(frequency: str) -> bool:
+    """True for a quarterly filer (the QRMP scheme). The master data says "Quarterly"; older entries say "QRMP"."""
+    return frequency.strip().upper() in {"QRMP", "QUARTERLY"}
+
+
 def fy_periods(fy: str) -> list[str]:
     """The twelve return periods (April to March) of a financial year such as ``2026-27``."""
     start = int(fy[:4])

@@ -5,8 +5,8 @@ missing, and checking the approved bills before returns are built. They use the 
 window (for example `11-2026`), and each one runs in the background so the window stays usable.
 
 A natural order for a month is: **Fetch Bills from Gmail**, **Client Upload Status**, **Process Raw Bills**,
-review and approve, then **Check Bills for GST Errors**. **Practice Overview** shows where every client stands
-at any point in that order.
+review and approve, then **Check Bills for GST Errors** and **Prepare GSTR-1**. **Practice Overview** shows where
+every client stands at any point in that order.
 
 ## Practice Overview
 
@@ -93,6 +93,45 @@ check again. The files for the GST returns are only written from bills that pass
 
 !!! note
     Approve bills first. A client with no approved bills shows **None approved**.
+
+## Prepare GSTR-1
+
+Compliance > **Prepare GSTR-1...** builds each client's GSTR-1 for the period from the **approved** bills and saves it as
+a JSON file to upload on the GST portal, plus an Excel copy for review. Opening the screen first runs the GST error
+check on the approved bills, so it always works from current data.
+
+Each client is in one of these states:
+
+| Status | Meaning |
+| --- | --- |
+| **Ready to freeze** | Approved sales are in and nothing is in the way |
+| **Frozen** | The file is saved (with its version), and the bills have not changed since |
+| **Changed since frozen** | Bills were approved, edited or withdrawn after freezing; freeze a new version |
+| **Blocked** | Held bills in Exceptions, approved bills with GST errors, or a sales file that cannot be read. The **What to do** column says which |
+| **No approved sales** | Nothing approved for the period: ask the client, or create a nil return |
+| **Quarterly filer** | A quarterly return covers three months, which this screen does not support yet |
+
+**Freezing** (**Freeze Selected...** or **Freeze All Ready...**) saves the files and a fingerprint of the bills they were
+built from, so a later change is noticed. Earlier versions are kept. **Freeze All Ready** leaves out clients that
+changed since freezing; freeze those one at a time on purpose.
+
+**Confirmation.** This tool cannot include **exports, SEZ supplies, nil-rated or exempt supplies, reverse charge,
+advances received or amendments of earlier returns**. Before anything is frozen you tick a box confirming that none of
+them apply to the clients being frozen, and the confirmation is stored with the snapshot. If any apply, prepare that
+client's GSTR-1 another way. The screen also lists, per client, the bills that are not approved yet: they are left out.
+
+**Nil return.** For a client with no approved sales, **Create Nil Return...** freezes an empty GSTR-1 after a
+confirmation. A nil return tells the GST department that the client made no sales, so use it only when that is true; if
+the client has simply not sent the bills, ask for them instead. It is never created automatically.
+
+**After freezing**, check the JSON file, upload it on the GST portal, and record the ARN in the **Filing Tracker**. A
+frozen snapshot makes the Filing Tracker show GSTR-1 as **Ready to file** and the Practice Overview as ready to file.
+**Open Review Workbook** opens the Excel copy; **Open Snapshot Folder** opens the client's `04_GSTR1_Snapshot` folder.
+
+!!! warning "Check the file on the portal first"
+    The HSN table (Table 12) in the file is still in the older single-table format, and the documents table
+    (Table 13) is not complete. The GST portal now expects Table 12 split into B2B and B2C. Until that is updated,
+    check each file on the portal before filing.
 
 ## Filing Tracker & Notices
 

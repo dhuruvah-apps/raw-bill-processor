@@ -21,6 +21,8 @@ from gst_auto.models import (
     ClientOverview,
     ClientUpload,
     FetchResult,
+    Gstr1Client,
+    Gstr1Overview,
     HygieneReport,
     NewNotice,
     PracticeOverview,
@@ -31,6 +33,7 @@ from gst_auto.models import (
 from gst_auto.pipeline import (
     bill_review,
     filing_tracker_and_audit,
+    gstr1_builder,
     hygiene,
     intake,
     intake_status,
@@ -43,6 +46,7 @@ from gst_auto.ui.bill_edit_dialog import BillEditDialog
 from gst_auto.ui.exceptions_dialog import ExceptionsDialog
 from gst_auto.ui.filing_tracker_dialog import OVERDUE_COLOR, ArnDialog, FilingTrackerDialog, NoticeDialog
 from gst_auto.ui.gmail_fetch_dialog import GmailFetchResultDialog
+from gst_auto.ui.gstr1_dialog import Gstr1Dialog, next_step_text
 from gst_auto.ui.hygiene_dialog import ATTENTION, HygieneDialog
 from gst_auto.ui.main_window import MainWindow
 from gst_auto.ui.master_data_manager import ManageDialog, RecordDialog
@@ -51,7 +55,7 @@ from gst_auto.ui.upload_status_dialog import UploadStatusDialog
 from tests.sample_clients import DEMO_CLIENT, SECOND_CLIENT, held_row, write_held
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Sequence
     from email.message import EmailMessage
     from pathlib import Path
 
@@ -1224,5 +1228,318 @@ def test_the_practice_overview_menu_item_works_without_api_keys_and_opens_a_clie
 
     assert started == ["ஒவ்வொரு வாடிக்கையாளரின் நிலையையும் படிக்கிறது..."]
     assert opened == ["C999"]  # the dialog asked for that client's held bills
+    window.close()
+    assert app is not None
+
+
+# ---------- prepare GSTR-1 ----------
+def _g1_client(
+    code: str, name: str, status: str, folder: Path, *, frequency: str = "Monthly", problem: str = "", bills: int = 2,
+    taxable: float = 2000.0, igst: float = 360.0, held: int = 0, flagged: int = 0, waiting: int = 1,
+    nil_return: bool = False, version: int = 0, frozen_at: str = "", json_file: str = "", review_file: str = "",
+) -> Gstr1Client:
+    return Gstr1Client(
+        code, name, f"GSTIN-{code}", frequency, status, problem, bills, taxable, igst, 0.0, 0.0, 0.0, held, flagged, waiting,
+        nil_return, version, frozen_at, folder, json_file, review_file,
+    )
+
+
+def _g1_overview(folder: Path) -> Gstr1Overview:
+    stamp = "2026-12-28 10:30:00"
+    return Gstr1Overview("11-2026", "2026-27", [
+        _g1_client("C1", "Blocked Ltd", gstr1_builder.BLOCKED, folder, held=2, flagged=1, bills=0, taxable=0.0, igst=0.0),
+        _g1_client("C2", "Changed Ltd", gstr1_builder.CHANGED, folder, version=1, frozen_at=stamp,
+                   json_file="GSTR1_x_v1.json", review_file="GSTR1_Review_x_v1.xlsx"),
+        _g1_client("C3", "Empty Ltd", gstr1_builder.NO_SALES, folder, bills=0, taxable=0.0, igst=0.0, nil_return=True),
+        _g1_client("C4", "Ready Ltd", gstr1_builder.READY, folder),
+        _g1_client("C5", "Quarterly Ltd", gstr1_builder.QUARTERLY, folder, frequency="Quarterly"),
+        _g1_client("C6", "Frozen Ltd", gstr1_builder.FROZEN, folder, version=2, frozen_at=stamp, nil_return=True),
+    ])
+
+
+class _G1Backend:
+    """Stands in for the slow steps behind the screen and records what it was asked to do."""
+
+    def __init__(self, overview: Gstr1Overview) -> None:
+        self.overview = overview
+        self.calls: list[tuple[list[str], list[str]]] = []
+        self.refreshed = 0
+
+    def refresh(self) -> Gstr1Overview:
+        self.refreshed += 1
+        return self.overview
+
+    def prepare(self, freeze: list[str], nil: list[str]) -> Gstr1Overview:
+        self.calls.append((freeze, nil))
+        frozen = {*freeze, *nil}
+        self.overview = replace(self.overview, clients=[
+            replace(c, status=gstr1_builder.FROZEN, version=c.version + 1) if c.code in frozen else c
+            for c in self.overview.clients
+        ])
+        return self.overview
+
+
+def _g1_dialog(folder: Path) -> tuple[Gstr1Dialog, _G1Backend]:
+    backend = _G1Backend(_g1_overview(folder))
+    return Gstr1Dialog(backend.overview, "en", backend.refresh, backend.prepare), backend
+
+
+def _confirm_with(monkeypatch: pytest.MonkeyPatch, *, tick: bool, button: QMessageBox.StandardButton) -> list[str]:
+    """Answer the freeze confirmation: tick the box (or not) and press a button. Returns what was asked."""
+    asked: list[str] = []
+
+    def answer(box: QMessageBox) -> QMessageBox.StandardButton:
+        checkbox = box.checkBox()
+        assert checkbox is not None
+        ok = box.button(QMessageBox.StandardButton.Ok)
+        assert not ok.isEnabled()  # OK is not available until the box is ticked
+        asked.append(box.text() + "\n" + checkbox.text())
+        checkbox.setChecked(tick)
+        assert ok.isEnabled() is tick
+        return button
+
+    monkeypatch.setattr(QMessageBox, "exec", answer)
+    return asked
+
+
+def test_the_gstr1_screen_shows_each_clients_state_and_what_to_do(tmp_path: Path) -> None:
+    app = QApplication.instance() or QApplication([])
+
+    dialog, _ = _g1_dialog(tmp_path)
+
+    assert [_cell(dialog.table, 0, c) for c in range(10)] == [
+        "C1 - Blocked Ltd", "Blocked", "-", "0", "0.00", "0.00", "2", "1", "1",
+        "Fix 2 held bill(s) in Exceptions; Correct 1 bill(s) with GST errors"]
+    assert [_cell(dialog.table, 1, c) for c in (1, 2, 4, 5, 9)] == [
+        "Changed since frozen", "v1 (2026-12-28 10:30)", "2,000.00", "360.00", "The approved sales changed: freeze a new version"]
+    assert [_cell(dialog.table, 2, c) for c in (1, 9)] == [
+        "No approved sales", "Ask the client for the sales, or create a nil return if there were none"]
+    assert [_cell(dialog.table, 3, c) for c in (1, 9)] == ["Ready to freeze", "Freeze it"]
+    assert [_cell(dialog.table, 4, c) for c in (1, 9)] == [
+        "Quarterly filer", "A quarterly return covers three months: prepare it another way"]
+    assert [_cell(dialog.table, 5, c) for c in (1, 2)] == ["Frozen", "v2 (2026-12-28 10:30) - nil"]
+    assert dialog.summary.text() == "1 ready to freeze, 1 frozen, 1 changed since frozen, 1 blocked, 1 without approved sales."
+    assert "Table 12" in dialog.notice.text() and "not included" in dialog.notice.text()
+    assert app is not None
+
+
+def test_a_sales_file_that_cannot_be_read_is_explained_on_the_screen(tmp_path: Path) -> None:
+    client = _g1_client("C1", "Broken Ltd", gstr1_builder.BLOCKED, tmp_path, problem="ValueError: bad date")
+
+    assert next_step_text(client, "en") == "The sales file cannot be read: ValueError: bad date"
+
+
+def test_only_the_status_cell_is_shaded_and_the_screen_follows_the_language(tmp_path: Path) -> None:
+    app = QApplication.instance() or QApplication([])
+    backend = _G1Backend(_g1_overview(tmp_path))
+
+    dialog = Gstr1Dialog(backend.overview, "ta", backend.refresh, backend.prepare)
+
+    def shade(row: int, column: int) -> str | None:
+        item = dialog.table.item(row, column)
+        assert item is not None
+        return item.background().color().name() if item.background().style() != Qt.BrushStyle.NoBrush else None
+
+    assert _cell(dialog.table, 0, 1) == "தடைப்பட்டது"
+    assert shade(0, 1) == QColor(OVERDUE_COLOR).name()  # blocked
+    assert shade(1, 1) == QColor(ATTENTION).name()  # changed
+    assert shade(3, 1) is None and shade(5, 1) is None  # ready and frozen are not shaded
+    assert [shade(0, c) for c in (0, 2, 3, 9)] == [None] * 4
+    assert app is not None
+
+
+def test_nothing_is_frozen_until_the_box_is_ticked_and_ok_pressed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    app = QApplication.instance() or QApplication([])
+    told: list[str] = []
+    monkeypatch.setattr(QMessageBox, "information", lambda _p, _t, message: told.append(message))
+    dialog, backend = _g1_dialog(tmp_path)
+    dialog.table.selectRow(3)  # Ready Ltd
+
+    asked = _confirm_with(monkeypatch, tick=False, button=QMessageBox.StandardButton.Ok)
+    dialog._freeze_selected()  # OK pressed, but the box was never ticked
+    _confirm_with(monkeypatch, tick=True, button=QMessageBox.StandardButton.Cancel)
+    dialog._freeze_selected()  # ticked, but cancelled
+
+    assert backend.calls == []
+    assert told == []
+    assert "Freeze GSTR-1 for 11-2026" in asked[0] and "Ready Ltd" in asked[0]
+    assert "no exports, SEZ supplies, nil-rated or exempt supplies, reverse charge, advances received" in asked[0]
+    assert app is not None
+
+
+def test_a_confirmed_freeze_is_run_and_reported(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    app = QApplication.instance() or QApplication([])
+    told: list[str] = []
+    monkeypatch.setattr(QMessageBox, "information", lambda _p, _t, message: told.append(message))
+    dialog, backend = _g1_dialog(tmp_path)
+    dialog.table.selectRow(1)  # Changed Ltd: a new version
+
+    _confirm_with(monkeypatch, tick=True, button=QMessageBox.StandardButton.Ok)
+    dialog._freeze_selected()
+
+    assert backend.calls == [(["C2"], [])]
+    assert told == ["Frozen GSTR-1 for 1 client(s). Check each JSON file, then upload it on the GST portal."]
+    assert _cell(dialog.table, 1, 1) == "Frozen" and _cell(dialog.table, 1, 2).startswith("v2")
+    assert app is not None
+
+
+def test_freeze_all_ready_leaves_out_changed_clients_and_those_that_cannot_be_frozen(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = QApplication.instance() or QApplication([])
+    told: list[str] = []
+    monkeypatch.setattr(QMessageBox, "information", lambda _p, _t, message: told.append(message))
+    dialog, backend = _g1_dialog(tmp_path)
+    dialog.table.selectRow(0)  # a blocked client
+
+    dialog._freeze_selected()
+    _confirm_with(monkeypatch, tick=True, button=QMessageBox.StandardButton.Ok)
+    dialog._freeze_ready()
+
+    assert told[0] == "Only a client that is ready or has changed can be frozen."
+    assert backend.calls == [(["C4"], [])]  # only Ready Ltd; Changed Ltd is a deliberate, separate step
+    assert not dialog.freeze_ready_button.isEnabled()  # nothing is ready any more
+    assert app is not None
+
+
+def test_a_nil_return_needs_a_client_with_no_sales_and_a_yes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    app = QApplication.instance() or QApplication([])
+    told: list[str] = []
+    asked: list[str] = []
+    answer = [QMessageBox.StandardButton.No]
+
+    def question(_p: object, _t: str, message: str, *_rest: object) -> QMessageBox.StandardButton:
+        asked.append(message)
+        return answer[0]
+
+    monkeypatch.setattr(QMessageBox, "information", lambda _p, _t, message: told.append(message))
+    monkeypatch.setattr(QMessageBox, "question", question)
+    dialog, backend = _g1_dialog(tmp_path)
+
+    dialog.table.selectRow(3)  # a client who has sales
+    dialog._create_nil()
+    dialog.table.selectRow(2)  # Empty Ltd
+    dialog._create_nil()  # answered No
+
+    assert told == ["A nil return can only be created for a client with no approved sales."]
+    assert backend.calls == []
+    assert "NIL GSTR-1 for C3 - Empty Ltd for 11-2026" in asked[0]
+    assert "Only do this if that is true" in asked[0] and "1 bill(s) are still waiting for approval" in asked[0]
+
+    answer[0] = QMessageBox.StandardButton.Yes
+    dialog._create_nil()
+
+    assert backend.calls == [([], ["C3"])]
+    assert _cell(dialog.table, 2, 1) == "Frozen"
+    assert app is not None
+
+
+def test_refresh_reads_again_and_a_failure_keeps_what_is_shown(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    app = QApplication.instance() or QApplication([])
+    warned: list[str] = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda _p, _t, message: warned.append(message))
+    dialog, backend = _g1_dialog(tmp_path)
+
+    dialog._refresh()
+
+    assert backend.refreshed == 1
+
+    def failing() -> Gstr1Overview:
+        raise ValueError("Missing client_master.csv")
+
+    dialog._refresh_overview = failing
+    dialog._refresh()
+    assert warned == ["Missing client_master.csv"]
+    assert dialog.table.rowCount() == 6
+    assert app is not None
+
+
+def test_the_review_workbook_and_the_folder_can_be_opened(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    app = QApplication.instance() or QApplication([])
+    opened: list[Path] = []
+    told: list[str] = []
+    warned: list[str] = []
+    answer = [True]
+
+    def open_it(path: Path) -> bool:
+        opened.append(path)
+        return answer[0]
+
+    monkeypatch.setattr("gst_auto.ui.gstr1_dialog.open_path", open_it)
+    monkeypatch.setattr(QMessageBox, "information", lambda _p, _t, message: told.append(message))
+    monkeypatch.setattr(QMessageBox, "warning", lambda _p, _t, message: warned.append(message))
+    dialog, _ = _g1_dialog(tmp_path)
+
+    dialog.table.selectRow(3)  # nothing frozen yet: no workbook
+    dialog._open_review()
+    dialog.table.selectRow(1)
+    dialog._open_review()
+    dialog._open_folder()
+    answer[0] = False
+    dialog._open_folder()
+
+    assert told == ["This client has no frozen file yet."]
+    assert opened == [tmp_path / "GSTR1_Review_x_v1.xlsx", tmp_path, tmp_path]
+    assert warned == [str(tmp_path)]
+    assert app is not None
+
+
+def test_the_gstr1_menu_item_works_without_api_keys_and_passes_the_operators_choices_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    app = QApplication.instance() or QApplication([])
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    window = MainWindow()
+
+    assert window.gstr1_action.isEnabled()
+    assert window.gstr1_action.text() == "Prepare GSTR-1..."
+    window.language_combo.setCurrentIndex(window.language_combo.findData("ta"))
+    assert window.gstr1_action.text() == "GSTR-1 தயாரிப்பு..."
+    window._set_busy(True)
+    assert not window.gstr1_action.isEnabled()
+    window._set_busy(False)
+
+    overview = _g1_overview(tmp_path)
+    calls: list[tuple[str, list[str], list[str], str, bool]] = []
+    seen: list[str] = []
+
+    def backend(
+        period: str, *, freeze_codes: Sequence[str] = (), nil_codes: Sequence[str] = (), operator: str = "",
+        confirmed: bool = False,
+    ) -> Gstr1Overview:
+        calls.append((period, list(freeze_codes), list(nil_codes), operator, confirmed))
+        return overview
+
+    class FakeDialog:
+        def __init__(self, shown: Gstr1Overview, language: str, refresh: Callable[[], Gstr1Overview],
+                     prepare: Callable[[list[str], list[str]], Gstr1Overview], _parent: object) -> None:
+            assert shown is overview and language == "ta"
+            refresh()
+            prepare(["C4"], [])
+            prepare([], ["C3"])
+
+        def exec(self) -> int:
+            return 0
+
+    def run_now(message: str, function: Callable[[], object], callback: Callable[[object], None]) -> None:
+        seen.append(message)
+        callback(function())
+
+    monkeypatch.setattr(gstr1_builder, "prepare_gstr1", backend)
+    monkeypatch.setattr("gst_auto.ui.main_window.Gstr1Dialog", FakeDialog)
+    monkeypatch.setattr(window, "_operator", lambda: "Asha")
+    monkeypatch.setattr(window, "_run_worker", run_now)
+
+    window._prepare_gstr1()
+
+    period = window._period()
+    assert seen == ["அங்கீகரிக்கப்பட்ட பில்களில் GST பிழைகளைச் சரிபார்க்கிறது..."]
+    assert calls == [
+        (period, [], [], "", False),  # opening the screen checks the bills and changes nothing
+        (period, [], [], "", False),  # Check Bills & Refresh does the same
+        (period, ["C4"], [], "Asha", True),
+        (period, [], ["C3"], "Asha", True),
+    ]
     window.close()
     assert app is not None

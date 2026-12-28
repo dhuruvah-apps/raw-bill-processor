@@ -99,6 +99,17 @@ def run_row_hygiene(row: pd.Series, max_inv_date: date) -> str:
 
     return "; ".join(errors)
 
+PASSED_FILES = ("hygiene_passed.csv", "sales_hygiene_passed.csv", "purchase_hygiene_passed.csv")
+
+
+def _clear_outputs(proc_dir: Path, hygiene_exc_path: Path) -> None:
+    """Remove what an earlier run wrote for a client who now has no checked bills, so that the returns and the
+    reconciliation are never built from files left over from bills that are no longer approved."""
+    hygiene_exc_path.unlink(missing_ok=True)
+    for name in PASSED_FILES:
+        (proc_dir / name).unlink(missing_ok=True)
+
+
 def run_hygiene_for_period(period: str = DEFAULT_PERIOD, *, approved_only: bool = False) -> HygieneReport:
     """Check every client's bills for the period and write the files the GST returns are built from.
 
@@ -129,13 +140,13 @@ def run_hygiene_for_period(period: str = DEFAULT_PERIOD, *, approved_only: bool 
         canonical_csv = proc_dir / "canonical_ready.csv"
         hygiene_exc_path = exc_dir / "hygiene_exceptions.csv"
         if not canonical_csv.exists():
-            hygiene_exc_path.unlink(missing_ok=True)
+            _clear_outputs(proc_dir, hygiene_exc_path)
             results.append(ClientHygiene(code, name, 0, 0, 0, 0, NO_DATA))
             continue
 
         df = pd.read_csv(canonical_csv, dtype={"pos_state_code": str, "hsn_sac": str, "counterparty_gstin": str})
         if df.empty:
-            hygiene_exc_path.unlink(missing_ok=True)
+            _clear_outputs(proc_dir, hygiene_exc_path)
             results.append(ClientHygiene(code, name, 0, 0, 0, 0, EMPTY_FILE))
             continue
 
@@ -145,7 +156,7 @@ def run_hygiene_for_period(period: str = DEFAULT_PERIOD, *, approved_only: bool 
             not_approved = int((~approved).sum())
             df = df[approved]
             if df.empty:
-                hygiene_exc_path.unlink(missing_ok=True)
+                _clear_outputs(proc_dir, hygiene_exc_path)
                 results.append(ClientHygiene(code, name, 0, 0, 0, not_approved, NONE_APPROVED))
                 continue
 

@@ -227,7 +227,7 @@ HTML_CONTENT = """
     <td><b>GSTR-1 Engine</b></td>
     <td><code>gstr1_builder.py</code></td>
     <td>GSTN table aggregator + <code>hashlib</code> SHA-256 manifest lock + Nil builder</td>
-    <td>In: <code>sales_hygiene_passed.csv</code><br/>Out: <code>GSTR1_*_v1.json</code>, Summary CSV</td>
+    <td>In: <code>sales_hygiene_passed.csv</code> (approved bills only)<br/>Out: <code>GSTR1_*_v1.json</code>, review workbook, <code>snapshot_manifest.json</code></td>
   </tr>
   <tr>
     <td><b>ITC Reconciler</b></td>
@@ -302,8 +302,9 @@ HTML_CONTENT = """
       <li><code>hsn</code> &amp; <code>doc_issue</code>: Table 12 HSN summary (net of Credit Notes) and Table 13 serial min/max counts.</li>
     </ul>
   </li>
-  <li><b>Nil Return Automation:</b> Generates valid empty-array GSTR-1 JSON (<code>GSTR1_{GSTIN}_{MMYYYY}_NIL_v1.json</code>) when outward sales are zero or when <code>--create-nil-for-missing</code> is passed at filing cutoff.</li>
-  <li><b>Cryptographic Snapshot Freeze &amp; Drift Guard:</b> Stores SHA-256 hashes of both <code>sales_hygiene_passed.csv</code> and output JSON in <code>snapshot_manifest.json</code>. Post-freeze source edits trigger <code>DRIFT_DETECTED(use --refreeze)</code> to mint <code>v2</code> cleanly.</li>
+  <li><b>Nil Return Automation:</b> Generates a valid empty-array GSTR-1 JSON (<code>GSTR1_{GSTIN}_{MMYYYY}_NIL_v1.json</code>) only when the operator asks for it for a client with no approved sales, after a confirmation (Compliance &gt; Prepare GSTR-1).</li>
+  <li><b>Cryptographic Snapshot Freeze &amp; Drift Guard:</b> Stores SHA-256 hashes of both <code>sales_hygiene_passed.csv</code> and output JSON in <code>snapshot_manifest.json</code>, with the operator and the confirmation that no unsupported supplies apply. Post-freeze source edits show the client as <i>Changed since frozen</i>, and freezing again mints <code>v2</code> cleanly.</li>
+  <li><b>Not covered:</b> exports, SEZ supplies, nil-rated or exempt supplies (Table 8), reverse charge, advances and amendments; quarterly filers (one return for three months). The HSN table is still the older single table.</li>
 </ul>
 
 <h3>3.4 GSTR-2B Reconciliation &amp; IMS Action Matrix (<code>2b_reconciler.py</code>)</h3>

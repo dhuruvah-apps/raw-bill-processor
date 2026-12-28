@@ -186,3 +186,44 @@ class PracticeOverview:
     @property
     def gstr3b_filed(self) -> int:
         return sum(client.gstr3b.startswith("FILED") for client in self.clients)
+
+
+@dataclass(frozen=True)
+class Gstr1Client:
+    """One client's GSTR-1 for a period: whether it can be prepared, and what the frozen snapshot holds."""
+
+    code: str
+    name: str
+    gstin: str
+    frequency: str
+    status: str  # READY, FROZEN, CHANGED, BLOCKED, NO_SALES or QUARTERLY
+    problem: str  # when the sales file cannot be read: the reason, as found
+    bills: int  # sales bills in the file
+    taxable: float
+    igst: float
+    cgst: float
+    sgst: float
+    cess: float
+    held: int  # held bills and failed files in Exceptions
+    flagged: int  # approved bills with GST errors
+    waiting: int  # bills not approved or rejected yet (sales and purchases)
+    nil_return: bool
+    version: int  # the frozen version, 0 while nothing is frozen
+    frozen_at: str
+    folder: Path  # the client's snapshot folder
+    json_file: str  # the frozen JSON file name, or ""
+    review_file: str  # the Excel copy for review, or ""
+
+    @property
+    def tax(self) -> float:
+        return round(self.igst + self.cgst + self.sgst + self.cess, 2)
+
+
+@dataclass(frozen=True)
+class Gstr1Overview:
+    period: str
+    fy: str
+    clients: list[Gstr1Client]
+
+    def count(self, status: str) -> int:
+        return sum(client.status == status for client in self.clients)

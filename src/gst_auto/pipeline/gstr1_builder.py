@@ -2,26 +2,23 @@ import csv
 import hashlib
 import json
 import re
-import sys
 from collections import defaultdict
-from collections.abc import Mapping
+from collections.abc import Collection
 from datetime import datetime
 from pathlib import Path
 from typing import Any, TypedDict
 
 import pandas as pd
 
-from gst_auto.core import data_paths, report_paths
-from gst_auto.core.exceptions_util import clear_stage_issue, record_stage_issue
-from gst_auto.core.log_config import setup_logging
+from gst_auto.core import data_paths, periods
+from gst_auto.core.periods import financial_year
 from gst_auto.core.workspace import CLIENTS_DIR
+from gst_auto.models import Gstr1Client, Gstr1Overview
+from gst_auto.pipeline import bill_review, exception_review, hygiene
 
 BASE_DIR = CLIENTS_DIR
 MASTER_CSV = data_paths.data_file("client_master.csv")
-FINANCIAL_YEAR = "2026-27"
-DEFAULT_PERIOD = "11-2026"
 B2CL_THRESHOLD = 100000.0  # ₹1,00,000 threshold for Inter-State B2CL
-GSTR1_ISSUE = "gstr1_issue"
 
 STANDARD_RATES = [0.0, 0.25, 3.0, 5.0, 12.0, 18.0, 28.0, 40.0]
 
@@ -168,36 +165,6 @@ class Gstr1Totals(TypedDict):
     net_cgst: float
     net_sgst: float
     net_cess: float
-
-
-class ConsolidatedRow(TypedDict):
-    client_code: str
-    legal_name: str
-    gstin: str
-    filing_frequency: str
-    period: str
-    status: str
-    nil_return: bool
-    b2b_invoices: int
-    b2cl_invoices: int
-    b2cs_buckets: int
-    cdnr_notes: int
-    net_taxable: float
-    igst: float
-    cgst: float
-    sgst: float
-    cess: float
-    total_tax_liability: float
-    snapshot_json_file: str
-    snapshot_sha256: str
-
-
-class TerminalRow(TypedDict):
-    Code: str
-    Client: str
-    Taxable: float
-    Total_Tax: float
-    Status: str
 
 
 def _new_tax_bucket() -> dict[str, float]:
@@ -444,213 +411,183 @@ def write_review_excel(xlsx_path: Path, sales_df: pd.DataFrame, payload: Gstr1Pa
         if payload["hsn"]["data"]:
             pd.DataFrame(payload["hsn"]["data"]).to_excel(writer, sheet_name="Table12_HSN", index=False)
 
-def make_consolidated_row(
-    code: str,
-    name: str,
-    gstin: str,
-    freq: str,
-    period: str,
-    status: str,
-    totals: Mapping[str, Any] | None = None,
-    json_file: str = "",
-    json_sha256: str = "",
-) -> ConsolidatedRow:
-    t: Mapping[str, Any] = totals or {}
-    igst = round(float(t.get("net_igst", 0.0)), 2)
-    cgst = round(float(t.get("net_cgst", 0.0)), 2)
-    sgst = round(float(t.get("net_sgst", 0.0)), 2)
-    cess = round(float(t.get("net_cess", 0.0)), 2)
-    return {
-        "client_code": code,
-        "legal_name": name,
-        "gstin": gstin,
-        "filing_frequency": freq,
-        "period": period,
-        "status": status,
-        "nil_return": bool(t.get("nil_return", False)),
-        "b2b_invoices": int(t.get("b2b_invoices", 0)),
-        "b2cl_invoices": int(t.get("b2cl_invoices", 0)),
-        "b2cs_buckets": int(t.get("b2cs_buckets", 0)),
-        "cdnr_notes": int(t.get("cdnr_notes", 0)),
-        "net_taxable": round(float(t.get("net_taxable", 0.0)), 2),
-        "igst": igst,
-        "cgst": cgst,
-        "sgst": sgst,
-        "cess": cess,
-        "total_tax_liability": round(igst + cgst + sgst + cess, 2),
-        "snapshot_json_file": json_file,
-        "snapshot_sha256": json_sha256,
-    }
+# ---------- preparing the returns for the screen ----------
+READY = "READY"  # the approved sales can be frozen as this period's GSTR-1
+FROZEN = "FROZEN"  # a snapshot is frozen and the sales have not changed since
+CHANGED = "CHANGED"  # the sales changed after the snapshot was frozen: freeze a new version
+BLOCKED = "BLOCKED"  # held bills, GST errors or an unreadable sales file come first
+NO_SALES = "NO_SALES"  # no approved sales: only a nil return is possible, and only on the operator's say-so
+QUARTERLY = "QUARTERLY"  # a quarterly filer files one GSTR-1 for three months, which is not supported yet
+STATUS_ORDER = (BLOCKED, CHANGED, NO_SALES, READY, QUARTERLY, FROZEN)  # what needs the operator first
 
-def build_all_gstr1(
-    period: str = DEFAULT_PERIOD,
-    force_unreviewed: bool = False,
-    refreeze: bool = False,
-    create_nil_for_missing: bool = False,
-) -> None:
+SNAPSHOT_DIR = "04_GSTR1_Snapshot"
+MANIFEST_FILE = "snapshot_manifest.json"
+SALES_FILE = "sales_hygiene_passed.csv"
+SALES_DTYPES = {"pos_state_code": str, "hsn_sac": str, "counterparty_gstin": str}
+NO_SALES_HASH = hashlib.sha256(b"no sales").hexdigest()  # the fingerprint of "no sales", whatever the file holds
+
+
+def _read_master() -> list[dict[str, str]]:
     if not MASTER_CSV.exists():
-        raise FileNotFoundError(f"Missing {MASTER_CSV}. Ensure client_master.csv exists.")
+        raise FileNotFoundError(f"Missing {MASTER_CSV}. Add your clients under Master Data first.")
+    with open(MASTER_CSV, encoding="utf-8-sig") as handle:
+        return list(csv.DictReader(handle))
 
-    fp = period.replace("-", "")
-    terminal_rows: list[TerminalRow] = []
-    consolidated_rows: list[ConsolidatedRow] = []
 
-    with open(MASTER_CSV, encoding="utf-8-sig") as f:
-        clients = list(csv.DictReader(f))
+def _sales_frame(sales_csv: Path) -> pd.DataFrame:
+    """The approved sales of the period; no rows when there is no file."""
+    if not sales_csv.exists():
+        return pd.DataFrame(columns=EMPTY_SALES_COLUMNS)
+    try:
+        return pd.read_csv(sales_csv, dtype=SALES_DTYPES)
+    except pd.errors.EmptyDataError:
+        return pd.DataFrame(columns=EMPTY_SALES_COLUMNS)
 
-    for client in clients:
-        code = client.get("client_code", "").strip().upper()
-        name = client.get("legal_name", "").strip()
-        gstin = client.get("gstin", "").strip().upper()
-        freq = client.get("filing_frequency", "Monthly").strip()
 
-        period_dir = BASE_DIR / f"{code}_{gstin}" / FINANCIAL_YEAR / period
-        proc_dir = period_dir / "02_Processed"
-        exc_dir = period_dir / "03_Exceptions"
-        snap_dir = period_dir / "04_GSTR1_Snapshot"
+def _source_hash(sales_csv: Path, sales: pd.DataFrame) -> str:
+    """The fingerprint of the sales a snapshot is built from. "No sales" has one fingerprint, whether the file is
+    missing or holds only its header."""
+    return sha256_file(sales_csv) if not sales.empty else NO_SALES_HASH
 
-        sales_csv = proc_dir / "sales_hygiene_passed.csv"
-        blocking_files = [n for n in ("intake_exceptions.csv", "hygiene_exceptions.csv") if (exc_dir / n).exists()]
-        has_exceptions = bool(blocking_files)
 
-        if has_exceptions and not force_unreviewed:
-            status = "BLOCKED_EXCEPTIONS"
-            record_stage_issue(exc_dir, GSTR1_ISSUE, status, {"unresolved_exception_files": blocking_files})
-            terminal_rows.append({"Code": code, "Client": name[:20], "Taxable": 0.0, "Total_Tax": 0.0, "Status": status})
-            consolidated_rows.append(make_consolidated_row(code, name, gstin, freq, period, status))
-            continue
+def _snapshots(snap_dir: Path) -> list[dict[str, Any]]:
+    path = snap_dir / MANIFEST_FILE
+    if not path.exists():
+        return []
+    manifest = json.loads(path.read_text(encoding="utf-8"))
+    return list(manifest.get("snapshots", []))
 
-        nil_source = ""
-        if not sales_csv.exists():
-            if not create_nil_for_missing:
-                status = "NO_SALES_CSV"
-                record_stage_issue(exc_dir, GSTR1_ISSUE, status, {"missing_file": str(sales_csv)})
-                terminal_rows.append({"Code": code, "Client": name[:20], "Taxable": 0.0, "Total_Tax": 0.0, "Status": status})
-                consolidated_rows.append(make_consolidated_row(code, name, gstin, freq, period, status))
-                continue
-            proc_dir.mkdir(parents=True, exist_ok=True)
-            pd.DataFrame(columns=EMPTY_SALES_COLUMNS).to_csv(sales_csv, index=False)
-            nil_source = "NO_UPLOAD_CONFIRMED_NIL"
 
-        sales_df = pd.read_csv(sales_csv, dtype={"pos_state_code": str, "hsn_sac": str, "counterparty_gstin": str})
-        is_nil_outward = sales_df.empty
-        if is_nil_outward and not nil_source:
-            nil_source = "ZERO_SALES_VOUCHERS"
+def _csv_rows(path: Path) -> int:
+    if not path.exists():
+        return 0
+    try:
+        return len(pd.read_csv(path, dtype=str, keep_default_na=False))
+    except pd.errors.EmptyDataError:
+        return 0
 
-        snap_dir.mkdir(parents=True, exist_ok=True)
-        source_hash = sha256_file(sales_csv)
-        manifest_path = snap_dir / "snapshot_manifest.json"
 
-        if manifest_path.exists() and not refreeze:
-            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-            latest = manifest["snapshots"][-1]
-            nil_tag = "_NIL" if latest["totals"].get("nil_return") else ""
-            status = f"FROZEN{nil_tag}_UNCHANGED" if latest["source_csv_sha256"] == source_hash else "DRIFT_DETECTED(use --refreeze)"
-            if status.startswith("DRIFT"):
-                record_stage_issue(exc_dir, GSTR1_ISSUE, "DRIFT_DETECTED", {
-                    "frozen_source_sha256": latest["source_csv_sha256"],
-                    "current_source_sha256": source_hash,
-                    "action": "Review sales_hygiene_passed.csv changes, then rerun with --refreeze",
-                })
-            else:
-                clear_stage_issue(exc_dir, GSTR1_ISSUE)
-            row_obj = make_consolidated_row(
-                code,
-                name,
-                gstin,
-                freq,
-                period,
-                status,
-                totals=latest["totals"],
-                json_file=latest.get("gstr1_json_file", ""),
-                json_sha256=latest.get("gstr1_json_sha256", ""),
-            )
-            terminal_rows.append({
-                "Code": code,
-                "Client": name[:20],
-                "Taxable": row_obj["net_taxable"],
-                "Total_Tax": row_obj["total_tax_liability"],
-                "Status": status,
-            })
-            consolidated_rows.append(row_obj)
-            continue
+def _review_file(json_file: str) -> str:
+    """The name of the Excel copy that is frozen with a JSON file."""
+    return json_file.replace("GSTR1_", "GSTR1_Review_", 1).removesuffix(".json") + ".xlsx" if json_file else ""
 
-        version_num = 1
-        existing_snapshots: list[dict[str, Any]] = []
-        if manifest_path.exists():
-            existing_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-            existing_snapshots = existing_manifest.get("snapshots", [])
-            version_num = len(existing_snapshots) + 1
 
-        payload, totals = build_gstr1_payload(gstin, period, sales_df, nil_source=nil_source)
+def _client_state(row: dict[str, str], period: str) -> Gstr1Client | None:
+    code = row.get("client_code", "").strip().upper()
+    gstin = row.get("gstin", "").strip().upper()
+    if not code or not gstin:
+        return None
+    frequency = row.get("filing_frequency", "").strip() or "Monthly"
+    period_dir = BASE_DIR / f"{code}_{gstin}" / financial_year(period) / period
+    snap_dir = period_dir / SNAPSHOT_DIR
+    sales_csv = period_dir / "02_Processed" / SALES_FILE
+    snapshots = _snapshots(snap_dir)
+    latest = snapshots[-1] if snapshots else None
 
-        nil_suffix = "_NIL" if is_nil_outward else ""
-        json_filename = f"GSTR1_{gstin}_{fp}{nil_suffix}_v{version_num}.json"
-        xlsx_filename = f"GSTR1_Review_{gstin}_{fp}{nil_suffix}_v{version_num}.xlsx"
-        json_path = snap_dir / json_filename
-        xlsx_path = snap_dir / xlsx_filename
+    sales = _sales_frame(sales_csv)
+    problem = ""
+    totals: Gstr1Totals | None = None
+    try:
+        _, totals = build_gstr1_payload(gstin, period, sales)
+    except (ValueError, KeyError) as exc:  # a sales file that was edited by hand or is not the usual one
+        problem = f"{type(exc).__name__}: {exc}"
+    held = exception_review.count_open_for(period_dir)
+    flagged = _csv_rows(period_dir / "03_Exceptions" / "hygiene_exceptions.csv")
 
-        json_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
-        write_review_excel(xlsx_path, sales_df, payload, totals)
+    if periods.is_quarterly(frequency):
+        status = QUARTERLY
+    elif latest is not None and latest.get("source_csv_sha256") == _source_hash(sales_csv, sales):
+        status = FROZEN
+    elif held or flagged or problem:
+        status = BLOCKED
+    elif sales.empty:
+        status = NO_SALES
+    else:
+        status = CHANGED if latest is not None else READY
 
-        json_hash = sha256_file(json_path)
-        existing_snapshots.append({
-            "version": version_num,
-            "frozen_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-            "source_csv_sha256": source_hash,
-            "gstr1_json_file": json_filename,
-            "gstr1_json_sha256": json_hash,
-            "totals": totals,
-        })
-        manifest_path.write_text(json.dumps({"client_gstin": gstin, "period": period, "snapshots": existing_snapshots}, indent=2), encoding="utf-8")
-
-        status_label = f"FROZEN_NIL_v{version_num}" if is_nil_outward else f"FROZEN_v{version_num}"
-        clear_stage_issue(exc_dir, GSTR1_ISSUE)
-        row_obj = make_consolidated_row(
-            code,
-            name,
-            gstin,
-            freq,
-            period,
-            status_label,
-            totals=totals,
-            json_file=json_filename,
-            json_sha256=json_hash,
-        )
-        terminal_rows.append({
-            "Code": code,
-            "Client": name[:20],
-            "Taxable": row_obj["net_taxable"],
-            "Total_Tax": row_obj["total_tax_liability"],
-            "Status": status_label,
-        })
-        consolidated_rows.append(row_obj)
-
-    print(f"\n=== STEP 4-5 GSTR-1 BUILD & SNAPSHOT FREEZE | Period: {period} ===\n")
-    print(pd.DataFrame(terminal_rows).to_string(index=False))
-
-    consolidated_df = pd.DataFrame(consolidated_rows)
-    summary_csv_path = report_paths.period_report(period, report_paths.GSTR1, f"gstr1_consolidated_summary_{period}.csv")
-    consolidated_df.to_csv(summary_csv_path, index=False)
-
-    grand_taxable = round(consolidated_df["net_taxable"].sum(), 2)
-    grand_tax = round(consolidated_df["total_tax_liability"].sum(), 2)
-    print(f"\n[Practice Totals] Net Taxable: Rs. {grand_taxable:,.2f} | Total GSTR-1 Tax: Rs. {grand_tax:,.2f}")
-    print(f"[Saved] Consolidated 20-client summary exported to: {summary_csv_path}\n")
-
-def main() -> None:
-    setup_logging()
-    target_period = sys.argv[1] if len(sys.argv) > 1 and not sys.argv[1].startswith("--") else DEFAULT_PERIOD
-    force_flag = "--force" in sys.argv
-    refreeze_flag = "--refreeze" in sys.argv
-    create_nil_flag = "--create-nil-for-missing" in sys.argv
-    build_all_gstr1(
-        target_period,
-        force_unreviewed=force_flag,
-        refreeze=refreeze_flag,
-        create_nil_for_missing=create_nil_flag,
+    json_file = str(latest.get("gstr1_json_file", "")) if latest else ""
+    return Gstr1Client(
+        code=code, name=row.get("legal_name", "").strip(), gstin=gstin, frequency=frequency, status=status,
+        problem=problem, bills=len(sales), taxable=totals["net_taxable"] if totals else 0.0,
+        igst=totals["net_igst"] if totals else 0.0, cgst=totals["net_cgst"] if totals else 0.0,
+        sgst=totals["net_sgst"] if totals else 0.0, cess=totals["net_cess"] if totals else 0.0,
+        held=held, flagged=flagged, waiting=bill_review.review_counts(period_dir).waiting,
+        nil_return=bool(totals["nil_return"]) if totals else False, version=int(latest["version"]) if latest else 0,
+        frozen_at=str(latest.get("frozen_at", "")) if latest else "", folder=snap_dir, json_file=json_file,
+        review_file=_review_file(json_file),
     )
 
 
-if __name__ == "__main__":
-    main()
+def gstr1_overview(period: str) -> Gstr1Overview:
+    """Where each client's GSTR-1 stands for the period. Only reads; the clients needing attention come first."""
+    if not periods.is_period(period):
+        raise ValueError(f"'{period}' is not a period: use MM-YYYY, for example 11-2026.")
+    states = [state for row in _read_master() if (state := _client_state(row, period)) is not None]
+    states.sort(key=lambda state: (STATUS_ORDER.index(state.status), state.code))
+    return Gstr1Overview(period, financial_year(period), states)
+
+
+def _freeze(state: Gstr1Client, period: str, operator: str, *, nil: bool) -> None:
+    """Write the JSON and the review workbook for the client and record them as the next snapshot version."""
+    snap_dir = state.folder
+    snap_dir.mkdir(parents=True, exist_ok=True)
+    sales_csv = snap_dir.parent / "02_Processed" / SALES_FILE
+    sales = pd.DataFrame(columns=EMPTY_SALES_COLUMNS) if nil else _sales_frame(sales_csv)
+    nil_source = "NIL_CONFIRMED_BY_OPERATOR" if nil else ""
+
+    snapshots = _snapshots(snap_dir)
+    version = len(snapshots) + 1
+    payload, totals = build_gstr1_payload(state.gstin, period, sales, nil_source=nil_source)
+    suffix = "_NIL" if totals["nil_return"] else ""
+    stem = f"{state.gstin}_{period.replace('-', '')}{suffix}_v{version}"
+    json_file = f"GSTR1_{stem}.json"
+    json_path = snap_dir / json_file
+    json_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    write_review_excel(snap_dir / f"GSTR1_Review_{stem}.xlsx", sales, payload, totals)
+
+    snapshots.append({
+        "version": version,
+        "frozen_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "source_csv_sha256": _source_hash(sales_csv, sales),
+        "gstr1_json_file": json_file,
+        "gstr1_json_sha256": sha256_file(json_path),
+        "totals": totals,
+        "operator": operator,
+        "confirmed_standard_supplies_only": True,  # the operator confirmed there are no supplies this tool cannot handle
+    })
+    manifest = {"client_gstin": state.gstin, "period": period, "snapshots": snapshots}
+    (snap_dir / MANIFEST_FILE).write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+
+
+def prepare_gstr1(
+    period: str,
+    *,
+    freeze_codes: Collection[str] = (),
+    nil_codes: Collection[str] = (),
+    operator: str = "",
+    confirmed: bool = False,
+) -> Gstr1Overview:
+    """Check the approved bills for GST errors, then freeze GSTR-1 for the chosen clients.
+
+    `freeze_codes` are clients whose approved sales are ready (or changed since an earlier freeze); `nil_codes` are
+    clients with no approved sales whose nil return the operator has decided to create. Clients whose state does
+    not allow it (held bills, GST errors, a quarterly filer) are left alone and say why in the result.
+    `confirmed` must be true: the operator confirms that the period has none of the supplies this tool cannot
+    handle (exports, SEZ, nil-rated or exempt, reverse charge, advances, amendments).
+    """
+    if not periods.is_period(period):
+        raise ValueError(f"'{period}' is not a period: use MM-YYYY, for example 11-2026.")
+    freeze = {code.strip().upper() for code in freeze_codes}
+    nil = {code.strip().upper() for code in nil_codes}
+    if (freeze or nil) and not confirmed:
+        raise ValueError(
+            "Confirm first that the period has none of: exports, SEZ supplies, nil-rated or exempt supplies, "
+            "reverse charge, advances or amendments. This tool cannot include them."
+        )
+    hygiene.run_hygiene_for_period(period, approved_only=True)  # makes the sales file from the approved bills only
+    for state in gstr1_overview(period).clients:
+        if state.code in freeze and state.status in {READY, CHANGED}:
+            _freeze(state, period, operator, nil=False)
+        elif state.code in nil and state.status == NO_SALES:
+            _freeze(state, period, operator, nil=True)
+    return gstr1_overview(period)

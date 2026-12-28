@@ -36,6 +36,7 @@ from gst_auto.core.workspace import WORKSPACE
 from gst_auto.models import (
     Bill,
     FetchResult,
+    Gstr1Overview,
     HygieneReport,
     PracticeOverview,
     ReminderResult,
@@ -48,6 +49,7 @@ from gst_auto.pipeline import (
     bill_review,
     exception_review,
     filing_tracker_and_audit,
+    gstr1_builder,
     hygiene,
     intake,
     intake_status,
@@ -68,6 +70,7 @@ from gst_auto.ui.formatting import (
     source_file_path,
 )
 from gst_auto.ui.gmail_fetch_dialog import GmailFetchResultDialog
+from gst_auto.ui.gstr1_dialog import Gstr1Dialog
 from gst_auto.ui.hygiene_dialog import HygieneDialog, reports_folder
 from gst_auto.ui.master_data_actions import generate_template, import_master_data, open_data_folder
 from gst_auto.ui.master_data_manager import ManageDialog
@@ -147,6 +150,8 @@ class MainWindow(QMainWindow):
         self.compliance_menu.addSeparator()
         self.hygiene_action = self.compliance_menu.addAction("")
         self.hygiene_action.triggered.connect(self._check_gst_errors)
+        self.gstr1_action = self.compliance_menu.addAction("")
+        self.gstr1_action.triggered.connect(self._prepare_gstr1)
         self.filing_tracker_action = self.compliance_menu.addAction("")
         self.filing_tracker_action.triggered.connect(self._show_filing_tracker)
         self.compliance_menu.addSeparator()
@@ -287,6 +292,7 @@ class MainWindow(QMainWindow):
         self.fetch_gmail_action.setText(text("gm_action", self.language))
         self.upload_status_action.setText(text("us_action", self.language))
         self.hygiene_action.setText(text("hy_action", self.language))
+        self.gstr1_action.setText(text("g1_action", self.language))
         self.filing_tracker_action.setText(text("ft_action", self.language))
         self.reports_action.setText(text("open_reports_folder", self.language))
         self.settings_menu.setTitle(text("settings_menu", self.language))
@@ -470,6 +476,25 @@ class MainWindow(QMainWindow):
 
         self._run_worker(text("po_running", self.language), load, complete)
 
+    def _prepare_gstr1(self) -> None:
+        period = self._valid_period()
+        if period is None:
+            return
+        operator = self._operator()
+
+        def refresh() -> Gstr1Overview:
+            return gstr1_builder.prepare_gstr1(period)
+
+        def prepare(freeze: list[str], nil: list[str]) -> Gstr1Overview:
+            return gstr1_builder.prepare_gstr1(period, freeze_codes=freeze, nil_codes=nil, operator=operator, confirmed=True)
+
+        def complete(overview: object) -> None:
+            self._set_busy(False)
+            self.status_bar.showMessage(text("ready", self.language))
+            Gstr1Dialog(cast("Gstr1Overview", overview), self.language, refresh, prepare, self).exec()
+
+        self._run_worker(text("g1_running", self.language), refresh, complete)
+
     def _check_gst_errors(self) -> None:
         period = self._valid_period()
         if period is None:
@@ -521,6 +546,7 @@ class MainWindow(QMainWindow):
             button.setEnabled(enabled)
         self.exceptions_button.setEnabled(not self._busy)  # held bills need no API keys
         self.hygiene_action.setEnabled(not self._busy)  # checks local files only
+        self.gstr1_action.setEnabled(not self._busy)  # local files only
         self.overview_action.setEnabled(not self._busy)  # local files and registers only
         self.filing_tracker_action.setEnabled(not self._busy)  # local registers; asks for Gmail itself
         self.upload_status_action.setEnabled(not self._busy)

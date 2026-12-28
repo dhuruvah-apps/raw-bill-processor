@@ -4,7 +4,7 @@ reports/
   <MM-YYYY>/            per-period outputs
     01_Intake/          pending_reminders_<period>.csv
     03_Hygiene/         all_hygiene_exceptions_<period>.csv
-    04_GSTR1/           gstr1_consolidated_summary_<period>.csv
+    04_GSTR1/           (no longer written; the frozen GSTR-1 files are in each client's 04_GSTR1_Snapshot folder)
     06_GSTR2B/          gstr2b_consolidated_summary_<period>.csv, vendor_itc_followup_<period>.csv
     09_GSTR3B/          gstr3b_challan_summary_<period>.csv, gstr3b_approvals_log_<period>.csv
     10_Dashboard/       practice_overview_<period>.xlsx
