@@ -18,7 +18,7 @@ program only; this data stays until you delete it.
 | When | What is sent | To whom |
 | --- | --- | --- |
 | **Process Raw Bills** on a photo, scan or PDF | The image of each page (after it is straightened and cleaned up) and, for a PDF with a text layer, its text | Google, through the Gemini API, using the Gemini API key you entered. Spreadsheets (CSV and Excel files) are read on your computer and are not sent. |
-| **Fetch Bills from Gmail**, and **Client Upload Status > Send Reminders** | Your Gmail sign-in; the emails fetched; the reminder emails you confirm | Google Gmail, using the sender address and App Password you entered |
+| **Fetch Bills from Gmail**, **Client Upload Status > Send Reminders**, and **Filing Tracker > Email Partner Alerts** | Your Gmail sign-in; the emails fetched; the reminder or alert emails you confirm (alerts name the client, the notice and its deadline) | Google Gmail, using the sender address and App Password you entered; the alerts go to your partners' addresses |
 | Start-up, only if `PHASE_TOKEN` is set and the Gemini key or Gmail App Password is missing from the `.env` file | The token, to ask for those two secrets | [Phase](https://phase.dev), the secrets service you chose to use |
 
 Nothing is sent in the background, and nothing is sent until you start one of these actions.

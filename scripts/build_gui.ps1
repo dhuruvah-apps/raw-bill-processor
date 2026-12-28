@@ -153,11 +153,10 @@ if ($SelfSignedCert -or $env:CODE_SIGN_CERT_THUMBPRINT) {
     Write-Host "[OK] Signed $InstallerPath" -ForegroundColor Green
 }
 
-$ReleaseZip = Join-Path $Root "dist\RawBillProcessor-$Version.zip"
-& (Join-Path $PSScriptRoot "package_release.ps1") -Installer $InstallerPath -Version $Version `
-    -EnvExample (Join-Path $Root ".env.example") -OutDir (Join-Path $Root "dist")
-if (-not (Test-Path -LiteralPath $ReleaseZip)) {
-    throw "Packaging the release ZIP failed."
+$Checksums = Join-Path $Root "dist\SHA256SUMS.txt"
+& (Join-Path $PSScriptRoot "write_checksum.ps1") -Installer $InstallerPath -Version $Version -OutDir (Join-Path $Root "dist")
+if (-not (Test-Path -LiteralPath $Checksums)) {
+    throw "Writing the checksum failed."
 }
 Write-Host "`n[OK] Built program folder: $AppDir" -ForegroundColor Green
 Write-Host "[OK] Built installer: $InstallerPath" -ForegroundColor Green

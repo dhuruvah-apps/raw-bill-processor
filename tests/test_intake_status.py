@@ -186,7 +186,7 @@ def test_the_report_gives_each_client_and_the_ones_to_chase(ist: ModuleType, wor
 
     assert [(c.code, c.status, c.files, c.clean) for c in report.clients] == [
         ("C001", intake_status.PENDING_UPLOAD, 0, 0), ("C004", intake_status.READY, 1, 2)]
-    assert [c.email for c in report.pending] == ["c001@example.com"]
+    assert [c.email for c in intake_status.pending_uploads(report)] == ["c001@example.com"]
     assert report.reminders_file == pending_csv(workspace)
 
 
@@ -197,7 +197,7 @@ def test_the_report_has_no_reminder_list_when_everyone_uploaded(ist: ModuleType,
 
     report = intake_status.scan_intake_status(PERIOD)
 
-    assert report.pending == []
+    assert intake_status.pending_uploads(report) == []
     assert report.reminders_file is None
 
 

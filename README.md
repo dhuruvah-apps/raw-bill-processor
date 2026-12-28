@@ -123,9 +123,8 @@ Free code signing provided by [SignPath.io](https://about.signpath.io), certific
 Until the SignPath certificate is in use, releases are not signed and Windows SmartScreen may warn on first run.
 
 Run `poetry run build-app` (or `.\scripts\build_gui.ps1`) on a Windows machine with Poetry and .NET SDK 8 installed. The script
-builds the program folder `dist\RawBillProcessor\`, `dist\RawBillProcessor-<version>.msi`, and a release ZIP. The
-ZIP holds just the installer (which contains the whole program folder), its SHA-256 checksum and `.env.example`,
-so it is about the size of the MSI.
+builds the program folder `dist\RawBillProcessor\` and the installer `dist\RawBillProcessor-<version>.msi`
+(the installer contains the whole program folder), with its SHA-256 checksum in `dist\SHA256SUMS.txt`.
 
 To release a new version:
 
@@ -185,7 +184,7 @@ The EXE uses the folder containing the EXE as its workspace unless `GST_AUTO_HOM
 For professional delivery, obtain a Windows Code Signing certificate, install it in the current user's
 certificate store, and set `CODE_SIGN_CERT_THUMBPRINT` before running the build script. Set
 `CODE_SIGN_TIMESTAMP_URL` to a trusted timestamp server such as a CA-provided URL. The build script
-will sign the EXE, regenerate its SHA-256 hash and create `dist\RawBillProcessor-<version>.zip`.
+will sign the EXE and the installer and write the SHA-256 checksum of the installer to `dist\SHA256SUMS.txt`.
 
 An unsigned EXE can still be blocked by SmartScreen or antivirus products. A valid EV certificate
 usually provides the strongest reputation; standard OV certificates may require download/reputation

@@ -57,6 +57,41 @@ check again. The files for the GST returns are only written from bills that pass
 !!! note
     Approve bills first. A client with no approved bills shows **None approved**.
 
+## Filing Tracker & Notices
+
+Compliance > **Filing Tracker & Notices...** keeps track of the returns that are due and of GST notices that need a
+reply. It uses the period at the top of the window, and the financial year (April to March) it belongs to.
+
+**Returns tab.** For every client, the GSTR-1 and GSTR-3B of the period (a quarterly, QRMP client has a
+GSTR-3B only in the quarter-end months) with the **due date**, the **status** and the late fee:
+
+- **Pending**: not filed yet and not yet due. **Overdue** (highlighted): not filed and past the due date.
+- **Filed on time** or **Filed late**: once an ARN is recorded.
+
+When a client files, select the row and choose **Record Filing...**, then enter the ARN from the portal
+acknowledgement and the date it was filed (not a future date). The late fee is worked out from the due date and
+the filing date (Rs. 50 a day, Rs. 20 for a nil return, up to Rs. 5,000, or Rs. 500 when nil). Interest is not
+shown, because it depends on the tax payable, which this app does not work out.
+
+**Notices tab.** Notices received on the GST portal (ASMT-10, DRC-01, DRC-01A, REG-17, RFD-08, summons and others):
+
+- **Add Notice...**: choose the client, the form, the reference ID and the issue date. The reply deadline is the
+  standard one for the form (30 days for ASMT-10 and DRC-01, 15 for DRC-01A and RFD-08, 7 for REG-17 and
+  summons) unless you untick it and pick a date. You can add the demand amount, section and remarks. A reference
+  that is already recorded is only replaced if you confirm.
+- The status shows the days left. A notice due within 7 days is highlighted amber, an overdue one red.
+- **Record Reply...**: select a notice, enter the reply's ARN and date to close it.
+- **Email Partner Alerts...**: shows how many urgent notices (due within 7 days, within 2 days, or overdue) the
+  partners have not been told about at that level, and to whom, and emails them only after you confirm. The
+  recipients are the **Partner Alert Emails** in Settings, or the Gmail sender when that is empty. A notice is
+  reported once per level, so a second click sends nothing new.
+
+To keep the notice itself with its record, put the PDF in the client's `09_Notices_And_Replies` folder for that
+financial year with the reference ID in the file name; its SHA-256 fingerprint is then stored with the notice.
+
+The records are two files per financial year in `reports\annual\<financial year>`: the filing register and the
+notices register. **Open Registers Folder** opens that folder.
+
 ## Open Reports Folder
 
 Compliance > **Open Reports Folder** opens `reports\<period>`, where every report for that period is kept.

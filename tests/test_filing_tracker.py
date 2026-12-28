@@ -8,13 +8,16 @@ from typing import TYPE_CHECKING, Any, Self
 import pandas as pd
 import pytest
 
+from gst_auto.core.periods import fy_periods
 from gst_auto.pipeline import filing_tracker_and_audit as ft
 
 if TYPE_CHECKING:
+    from email.message import EmailMessage
+
     from tests.sample_clients import Workspace
 
 TODAY = date(2026, 12, 17)
-FY = ft.FINANCIAL_YEAR
+FY = "2026-27"
 GSTIN = "33AABCT1234D1Z1"  # state 33 -> QRMP "group 1"
 OTHER_STATE_GSTIN = "07AABCT1234D1Z1"
 
@@ -342,7 +345,7 @@ def test_run_step11_annual_writes_gstr9_workbook(tracker: Workspace, capsys: pyt
     ft.run_step11(period="11-2026", run_annual=True)
 
     reg = read_register(tracker)
-    assert len(reg) == len(ft.FY_PERIODS) * 2
+    assert len(reg) == len(fy_periods(FY)) * 2
     xlsx = tracker.reports / "annual" / FY / f"GSTR9_Annual_Audit_{FY}.xlsx"
     sheets = pd.read_excel(xlsx, sheet_name=None)
     assert set(sheets) == {"GSTR9_9C_Annual_Rollup", "Monthly_ARN_Register", "Portal_Notices_Tracker"}
@@ -357,3 +360,133 @@ def test_run_step11_requires_client_master(tracker: Workspace) -> None:
     tracker.data.joinpath("client_master.csv").unlink()
     with pytest.raises(FileNotFoundError):
         ft.run_step11()
+
+
+# ---------- the next financial year ----------
+class NextYearDate(date):
+    @classmethod
+    def today(cls) -> Self:
+        return cls(2027, 5, 10)
+
+
+def test_a_period_in_the_next_financial_year_has_its_own_register(tracker: Workspace) -> None:
+    ft.sync_filing_register([client()], ["04-2027"])
+    ft.log_arn_entry(GSTIN, "04-2027", "GSTR1", "AA0427000001", "2027-05-09")
+
+    register = pd.read_csv(tracker.reports / "annual" / "2027-28" / "filing_register_2027-28.csv", dtype=str).fillna("")
+    assert not (tracker.reports / "annual" / FY / "filing_register_2026-27.csv").exists()
+    assert register.loc[register["return_type"] == "GSTR1", "arn"].tolist() == ["AA0427000001"]
+
+
+def test_notices_are_kept_in_the_current_financial_year_unless_told_otherwise(
+    tracker: Workspace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(ft, "date", NextYearDate)
+
+    ft.log_portal_notice(GSTIN, "ASMT-10", "ZD-27", "2027-05-01")
+    ft.log_portal_notice(GSTIN, "ASMT-10", "ZD-26", "2027-02-01", fy="2026-27")
+
+    this_year = pd.read_csv(tracker.reports / "annual" / "2027-28" / "gst_notices_register_2027-28.csv", dtype=str)
+    last_year = pd.read_csv(tracker.reports / "annual" / FY / f"gst_notices_register_{FY}.csv", dtype=str)
+    assert this_year["notice_ref_id"].tolist() == ["ZD-27"]
+    assert last_year["notice_ref_id"].tolist() == ["ZD-26"]
+    ft.log_notice_reply("zd-26", "AA0001", "2027-04-01", fy="2026-27")
+    assert pd.read_csv(tracker.reports / "annual" / FY / f"gst_notices_register_{FY}.csv", dtype=str)["reply_arn"].tolist() == ["AA0001"]
+
+
+# ---------- partner alerts: plan, send, do not repeat ----------
+class FakeSmtp:
+    def __init__(self) -> None:
+        self.sent: list[EmailMessage] = []
+        self.closed = False
+
+    def send_message(self, msg: EmailMessage) -> None:
+        self.sent.append(msg)
+
+    def quit(self) -> None:
+        self.closed = True
+
+
+def log_urgent_notices() -> None:
+    ft.log_portal_notice(GSTIN, "ASMT-10", "LATE1", iso(-30), due_date_str=iso(-2), demand_rs=1500)
+    ft.log_portal_notice(GSTIN, "ASMT-10", "SOON1", iso(-30), due_date_str=iso(1))
+    ft.log_portal_notice(GSTIN, "ASMT-10", "FAR1", iso(-30), due_date_str=iso(40))
+
+
+def test_the_alert_plan_lists_urgent_open_notices_without_sending(tracker: Workspace) -> None:
+    log_urgent_notices()
+    ft.log_portal_notice(GSTIN, "ASMT-10", "DONE1", iso(-30), due_date_str=iso(-5))
+    ft.log_notice_reply("DONE1", "AA9", iso(-1))
+
+    plan = ft.plan_notice_alerts(ft.sync_and_evaluate_notices([client()]))
+
+    assert [(a.ref_id, a.tier, a.days_left) for a in plan] == [("LATE1", "OVERDUE", -2), ("SOON1", "CRITICAL_48H", 1)]
+    assert (plan[0].client_code, plan[0].form_type, plan[0].demand) == ("C999", "ASMT-10", 1500.0)
+    assert not (tracker.reports / "annual" / FY / "sent_notice_sla_alerts_log.csv").exists()
+
+
+def test_alerts_are_emailed_once_per_level_and_reported(tracker: Workspace, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("GMAIL_SENDER", "firm@example.com")
+    monkeypatch.setenv("GMAIL_APP_PASSWORD", "pw")
+    monkeypatch.setenv("PARTNER_ALERT_EMAILS", "p1@example.com, p2@example.com")
+    server = FakeSmtp()
+    monkeypatch.setattr(ft, "open_smtp", lambda _sender, _password: server)
+    log_urgent_notices()
+    notices = ft.sync_and_evaluate_notices([client()])
+
+    assert ft.send_partner_notice_sla_alerts(notices) == 2
+
+    (message,) = server.sent
+    assert message["To"] == "p1@example.com, p2@example.com"
+    assert "LATE1" in message.get_content() and "FAR1" not in message.get_content()
+    assert "Notices > Record Reply" in message.get_content()
+    assert server.closed
+    assert ft.send_partner_notice_sla_alerts(notices) == 0  # already emailed at those levels
+    assert len(server.sent) == 1
+
+
+def test_alerts_need_gmail_settings_and_someone_to_tell(tracker: Workspace, monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in ("GMAIL_SENDER", "GMAIL_APP_PASSWORD", "PARTNER_ALERT_EMAILS"):
+        monkeypatch.delenv(name, raising=False)
+    log_urgent_notices()
+
+    with pytest.raises(RuntimeError, match="GMAIL_SENDER"):
+        ft.send_partner_notice_sla_alerts(ft.sync_and_evaluate_notices([client()]))
+    assert ft.alert_recipients() == []
+
+
+# ---------- the typed view the desktop app shows ----------
+def test_load_tracker_returns_the_periods_returns_notices_and_clients(tracker: Workspace) -> None:
+    ft.log_portal_notice(GSTIN, "DRC-01", "ZD-1", iso(-3), demand_rs=2500.5)
+
+    snapshot = ft.load_tracker("11-2026")
+
+    assert (snapshot.period, snapshot.fy) == ("11-2026", "2026-27")
+    assert [(f.return_type, f.due_date, f.status, f.arn) for f in snapshot.filings] == [
+        ("GSTR1", "2026-12-11", "OVERDUE", ""), ("GSTR3B", "2026-12-20", "PENDING", "")]  # today is the 17th
+    (notice,) = snapshot.notices
+    assert (notice.ref_id, notice.form_type, notice.demand, notice.is_open) == ("ZD-1", "DRC-01", 2500.5, True)
+    assert [(c.code, c.gstin) for c in snapshot.clients] == [("C999", GSTIN)]
+    assert snapshot.registers_folder == tracker.reports / "annual" / FY
+
+
+def test_a_recorded_filing_shows_in_the_next_view(tracker: Workspace) -> None:
+    ft.load_tracker("11-2026")
+    ft.log_arn_entry(GSTIN, "11-2026", "GSTR1", "AA1126000001", "2026-12-10")
+
+    gstr1 = ft.load_tracker("11-2026").filings[0]
+
+    assert (gstr1.status, gstr1.arn, gstr1.filed_date, gstr1.late_fee) == ("FILED_ON_TIME", "AA1126000001", "2026-12-10", 0.0)
+
+
+def test_load_tracker_needs_the_client_master(tracker: Workspace) -> None:
+    tracker.data.joinpath("client_master.csv").unlink()
+    with pytest.raises(FileNotFoundError):
+        ft.load_tracker("11-2026")
+
+
+def test_an_arn_is_upper_case_letters_and_digits() -> None:
+    assert ft.clean_arn(" aa1126000001 ") == "AA1126000001"
+    for bad in ("", "  ", "AA-1126", "AA 1126"):
+        with pytest.raises(ValueError, match="Enter the ARN"):
+            ft.clean_arn(bad)

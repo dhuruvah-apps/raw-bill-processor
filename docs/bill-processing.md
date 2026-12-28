@@ -114,8 +114,8 @@ be edited.
 
 The **Exceptions (N)** button next to **Export** shows how many bills are held back and how many files could
 not be read for the period (it turns yellow when there are any). Click it to deal with them. Held bills are
-hidden from the review queue and block GSTR-1 for that period until each one is released, moved or
-discarded, so they are never left behind unnoticed.
+hidden from the review queue and block the **Tally export** (and GSTR-1) for that period until each one is
+released, moved or discarded, so they are never left behind unnoticed.
 
 ### Held bills
 
@@ -143,6 +143,11 @@ reason: it is moved to `03_Exceptions\discarded`, not deleted.
 
 **Export Approved to Tally** writes the approved bills for the period as Tally Prime voucher XML and shows
 how many files were created.
+
+The export is **held while anything is waiting in Exceptions** for the period: held bills and unreadable files
+are not among the approved bills, so exporting would leave them out of Tally without anyone noticing. Instead of
+exporting, the button explains how many are waiting and offers to open the Exceptions screen. Release, move or
+discard each one (see above), then export. The command line `gst tally-export` does not make this check.
 
 ## Command line
 

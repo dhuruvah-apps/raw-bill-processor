@@ -33,12 +33,13 @@ from gst_auto.core import periods
 from gst_auto.core.mail import gmail_credentials
 from gst_auto.core.secrets import missing_required_secrets, save_settings
 from gst_auto.core.workspace import WORKSPACE
-from gst_auto.models import Bill
+from gst_auto.models import Bill, FetchResult, HygieneReport, ReminderResult, TrackerSnapshot, UploadStatusReport
 from gst_auto.notify import fetch_gmail_attachments, send_reminders
 from gst_auto.pipeline import (
     bill_edit,
     bill_review,
     exception_review,
+    filing_tracker_and_audit,
     hygiene,
     intake,
     intake_status,
@@ -49,6 +50,7 @@ from gst_auto.pipeline.bill_checks import NOTE_SEPARATOR
 from gst_auto.ui.bill_edit_dialog import BillEditDialog
 from gst_auto.ui.desktop import open_path
 from gst_auto.ui.exceptions_dialog import ExceptionsDialog
+from gst_auto.ui.filing_tracker_dialog import FilingTrackerDialog
 from gst_auto.ui.formatting import (
     ROW_FIELDS,
     TABLE_COLUMN_KEYS,
@@ -132,6 +134,8 @@ class MainWindow(QMainWindow):
         self.compliance_menu.addSeparator()
         self.hygiene_action = self.compliance_menu.addAction("")
         self.hygiene_action.triggered.connect(self._check_gst_errors)
+        self.filing_tracker_action = self.compliance_menu.addAction("")
+        self.filing_tracker_action.triggered.connect(self._show_filing_tracker)
         self.compliance_menu.addSeparator()
         self.reports_action = self.compliance_menu.addAction("")
         self.reports_action.triggered.connect(self._open_reports_folder)
@@ -269,6 +273,7 @@ class MainWindow(QMainWindow):
         self.fetch_gmail_action.setText(text("gm_action", self.language))
         self.upload_status_action.setText(text("us_action", self.language))
         self.hygiene_action.setText(text("hy_action", self.language))
+        self.filing_tracker_action.setText(text("ft_action", self.language))
         self.reports_action.setText(text("open_reports_folder", self.language))
         self.settings_menu.setTitle(text("settings_menu", self.language))
         self.help_menu.setTitle(text("help_menu", self.language))
@@ -298,12 +303,16 @@ class MainWindow(QMainWindow):
         self._refresh_actions()
         self.status_bar.showMessage(text("ready", self.language))
 
+    def _open_exception_count(self) -> int:
+        """How many held bills and failed files wait for the period (zero when that cannot be told yet)."""
+        try:
+            return exception_review.count_open(self._period())
+        except (OSError, ValueError):  # no master data yet, or a period that is not MM-YYYY
+            return 0
+
     def _update_exceptions_button(self) -> None:
         """Show how many held bills and failed files wait for the period, so they are never overlooked."""
-        try:
-            count = exception_review.count_open(self._period())
-        except (OSError, ValueError):  # no master data yet, or a period that is not MM-YYYY
-            count = 0
+        count = self._open_exception_count()
         self.exceptions_button.setText(text("exceptions_button", self.language, count=count))
         self.exceptions_button.setStyleSheet("background: #fff4ce;" if count else "")
 
@@ -344,7 +353,7 @@ class MainWindow(QMainWindow):
         if period is None:
             return
 
-        def scan() -> intake_status.UploadStatusReport:
+        def scan() -> UploadStatusReport:
             return intake_status.scan_intake_status(period)
 
         def complete(report: object) -> None:
@@ -352,7 +361,7 @@ class MainWindow(QMainWindow):
             self.status_bar.showMessage(text("ready", self.language))
             sender, password = gmail_credentials()
             dialog = UploadStatusDialog(
-                cast("intake_status.UploadStatusReport", report), self.language, bool(sender and password), self
+                cast("UploadStatusReport", report), self.language, bool(sender and password), self
             )
             dialog.exec()
             if dialog.send_requested:
@@ -361,13 +370,13 @@ class MainWindow(QMainWindow):
         self._run_worker(text("us_running", self.language), scan, complete)
 
     def _send_reminders(self, period: str) -> None:
-        def send() -> send_reminders.ReminderResult:
+        def send() -> ReminderResult:
             return send_reminders.send_batch_reminders(period)
 
         def complete(result: object) -> None:
             self._set_busy(False)
             self.status_bar.showMessage(text("ready", self.language))
-            sent = cast("send_reminders.ReminderResult", result)
+            sent = cast("ReminderResult", result)
             message = text("us_sent", self.language, sent=sent.sent, skipped=sent.skipped)
             if sent.failed:
                 details = "\n".join(f"{client}: {why}" for client, why in sent.failed)
@@ -390,14 +399,14 @@ class MainWindow(QMainWindow):
             return
         unread_only = not include_read.isChecked()
 
-        def fetch() -> fetch_gmail_attachments.FetchResult:
+        def fetch() -> FetchResult:
             return fetch_gmail_attachments.fetch_attachments_and_approvals(period, unread_only=unread_only)
 
         def complete(result: object) -> None:
             self._set_busy(False)
             self.status_bar.showMessage(text("ready", self.language))
             dialog = GmailFetchResultDialog(
-                cast("fetch_gmail_attachments.FetchResult", result), self.language, not self.missing_settings, self
+                cast("FetchResult", result), self.language, not self.missing_settings, self
             )
             dialog.exec()
             if dialog.process_requested:
@@ -405,18 +414,37 @@ class MainWindow(QMainWindow):
 
         self._run_worker(text("gm_running", self.language), fetch, complete)
 
+    def _show_filing_tracker(self) -> None:
+        period = self._valid_period()
+        if period is None:
+            return
+
+        def load() -> TrackerSnapshot:
+            return filing_tracker_and_audit.load_tracker(period)
+
+        def complete(snapshot: object) -> None:
+            self._set_busy(False)
+            self.status_bar.showMessage(text("ready", self.language))
+            sender, password = gmail_credentials()
+            dialog = FilingTrackerDialog(
+                cast("TrackerSnapshot", snapshot), self.language, bool(sender and password), load, self
+            )
+            dialog.exec()
+
+        self._run_worker(text("ft_running", self.language), load, complete)
+
     def _check_gst_errors(self) -> None:
         period = self._valid_period()
         if period is None:
             return
 
-        def check() -> hygiene.HygieneReport:
+        def check() -> HygieneReport:
             return hygiene.run_hygiene_for_period(period, approved_only=True)
 
         def complete(report: object) -> None:
             self._set_busy(False)
             self.status_bar.showMessage(text("ready", self.language))
-            HygieneDialog(cast("hygiene.HygieneReport", report), self.language, self).exec()
+            HygieneDialog(cast("HygieneReport", report), self.language, self).exec()
 
         self._run_worker(text("hy_running", self.language), check, complete)
 
@@ -456,6 +484,7 @@ class MainWindow(QMainWindow):
             button.setEnabled(enabled)
         self.exceptions_button.setEnabled(not self._busy)  # held bills need no API keys
         self.hygiene_action.setEnabled(not self._busy)  # checks local files only
+        self.filing_tracker_action.setEnabled(not self._busy)  # local registers; asks for Gmail itself
         self.upload_status_action.setEnabled(not self._busy)
         self.fetch_gmail_action.setEnabled(not self._busy)  # asks for the Gmail settings itself
 
@@ -544,6 +573,14 @@ class MainWindow(QMainWindow):
         self._run_worker(text("queueing", self.language), queue, self._show_rows)
 
     def _export_tally(self) -> None:
+        waiting = self._open_exception_count()
+        if waiting:
+            # Bills held in Exceptions are not in the approved set, so exporting now would drop them from Tally unnoticed.
+            question = text("export_blocked", self.language, count=waiting, period=self._period())
+            if QMessageBox.question(self, text("export_title", self.language), question) == QMessageBox.StandardButton.Yes:
+                self._open_exceptions()
+            return
+
         def export() -> list[Path]:
             return tally_export.export_tally_xml(self._period())
 

@@ -4,7 +4,6 @@ import json
 import re
 import socket
 import sys
-from dataclasses import dataclass, field
 from datetime import datetime
 from email.header import decode_header
 from email.message import Message
@@ -19,6 +18,7 @@ from gst_auto.core.log_config import setup_logging
 from gst_auto.core.mail import gmail_credentials, open_imap
 from gst_auto.core.periods import financial_year
 from gst_auto.core.workspace import CLIENTS_DIR
+from gst_auto.models import FetchResult, UnmatchedEmail
 
 # Force IPv4 (AF_INET) so Indian mobile hotspots don't hang on IPv6 routes
 _orig_getaddrinfo = socket.getaddrinfo
@@ -55,20 +55,6 @@ GSTIN_REGEX = re.compile(r"[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{
 PERIOD_REGEX = re.compile(r"\b(0[1-9]|1[0-2])-20[0-9]{2}\b")
 APPROVAL_REGEX = re.compile(r"\b(APPROVED|APPROVE|CONFIRMED|PROCEED|OK TO FILE|GO AHEAD)\b", re.IGNORECASE)
 REJECTION_REGEX = re.compile(r"\b(NOT APPROVED|DO NOT FILE|HOLD|REJECT|CORRECTION|WRONG)\b", re.IGNORECASE)
-
-@dataclass(frozen=True)
-class UnmatchedEmail:
-    sender: str
-    subject: str
-    attachments: int
-
-
-@dataclass(frozen=True)
-class FetchResult:
-    saved_files: int
-    clients: list[str]  # codes of the clients whose uploads folder received files
-    approvals: int  # GSTR-3B approval replies recorded
-    unmatched: list[UnmatchedEmail] = field(default_factory=list)  # bills from senders that match no client
 
 
 def decode_mime_str(value: str | None) -> str:

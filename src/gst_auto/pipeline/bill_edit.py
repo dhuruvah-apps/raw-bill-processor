@@ -11,14 +11,14 @@ must be CGST + SGST within the supplier's state or IGST across states. A save th
 from __future__ import annotations
 
 import csv
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from datetime import datetime
 from typing import TYPE_CHECKING
 
 import pandas as pd
 
 from gst_auto.core.gstin import GSTIN_REGEX, VALID_STATE_CODES
-from gst_auto.models import Bill, LineItem
+from gst_auto.models import Bill, LineItem, PreparedEdit
 from gst_auto.pipeline import bill_amounts, bill_review
 from gst_auto.pipeline.bill_checks import refresh_notes
 from gst_auto.pipeline.intake import make_hash, parse_mixed_dates
@@ -170,17 +170,6 @@ def _log_edits(processed_dir: Path, rows: list[dict[str, str]]) -> None:
         if is_new:
             writer.writeheader()
         writer.writerows(rows)
-
-
-@dataclass(frozen=True)
-class PreparedEdit:
-    """A validated correction, ready to be written."""
-
-    updated: Bill  # the whole bill after the change, with its new record_hash
-    cleaned: dict[str, str]  # only the fields that changed, in their stored form
-    items: tuple[LineItem, ...] | None  # the new line items, or None when they are unchanged
-    money_changed: bool  # amounts, place of supply or items changed, so the consistency rules were applied
-    new_hash: str
 
 
 def prepare_edit(

@@ -25,6 +25,8 @@ from gst_auto.ui.translations import text
 if TYPE_CHECKING:
     from PySide6.QtCore import QModelIndex
 
+    from gst_auto.models import Dataset
+
 # These name client folders and reports, so an existing record cannot change them.
 LOCKED_COLUMNS = {"gstin", "supplier_gstin", "client_code"}
 
@@ -34,7 +36,7 @@ class RecordDialog(QDialog):
 
     def __init__(
         self,
-        dataset: master_data.Dataset,
+        dataset: Dataset,
         language: str,
         record: dict[str, str] | None = None,
         parent: QWidget | None = None,
@@ -97,7 +99,7 @@ class RecordDialog(QDialog):
 class ManageDialog(QDialog):
     """Searchable table of a master-data file with Add / Edit / Delete."""
 
-    def __init__(self, dataset: master_data.Dataset, language: str, parent: QWidget | None = None) -> None:
+    def __init__(self, dataset: Dataset, language: str, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.dataset = dataset
         self.language = language

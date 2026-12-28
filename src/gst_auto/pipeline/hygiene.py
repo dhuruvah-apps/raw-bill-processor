@@ -2,7 +2,6 @@ import calendar
 import csv
 import re
 import sys
-from dataclasses import dataclass
 from datetime import date, datetime
 from pathlib import Path
 
@@ -13,6 +12,7 @@ from gst_auto.core.gstin import VALID_GST_RATES, VALID_STATE_CODES, verify_gstin
 from gst_auto.core.log_config import setup_logging
 from gst_auto.core.periods import financial_year
 from gst_auto.core.workspace import CLIENTS_DIR
+from gst_auto.models import ClientHygiene, HygieneReport
 from gst_auto.pipeline.bill_review import approved_bill_hashes
 
 BASE_DIR = CLIENTS_DIR
@@ -26,35 +26,6 @@ NO_DATA = "NO_DATA"
 EMPTY_FILE = "EMPTY_FILE"
 NONE_APPROVED = "NONE_APPROVED"
 
-
-@dataclass(frozen=True)
-class ClientHygiene:
-    code: str
-    name: str
-    sales_ok: int
-    purchases_ok: int
-    flagged: int
-    not_approved: int  # bills left out because the operator has not approved them yet (approved-only runs)
-    status: str
-
-
-@dataclass(frozen=True)
-class HygieneReport:
-    period: str
-    clients: list[ClientHygiene]
-    exceptions_report: Path | None  # the consolidated list of flagged bills, when there are any
-
-    @property
-    def flagged(self) -> int:
-        return sum(client.flagged for client in self.clients)
-
-    @property
-    def not_approved(self) -> int:
-        return sum(client.not_approved for client in self.clients)
-
-    @property
-    def checked(self) -> int:
-        return sum(client.sales_ok + client.purchases_ok + client.flagged for client in self.clients)
 
 def period_end_date(period: str) -> date:
     month_str, year_str = period.split("-")

@@ -1,4 +1,4 @@
-"""Build the Windows EXE, MSI installer and release ZIP: `poetry run build-app [--self-signed]`.
+"""Build the Windows EXE and MSI installer: `poetry run build-app [--self-signed]`.
 
 Runs scripts/build_gui.ps1. Code signing uses CODE_SIGN_CERT_THUMBPRINT when set; --self-signed
 creates and uses a self-signed certificate instead.
@@ -14,7 +14,7 @@ BUILD_SCRIPT = PROJECT_ROOT / "scripts" / "build_gui.ps1"
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Build the EXE, MSI installer and release ZIP.")
+    parser = argparse.ArgumentParser(description="Build the EXE and MSI installer.")
     parser.add_argument(
         "--self-signed",
         action="store_true",

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from datetime import date, timedelta
 from typing import TYPE_CHECKING
 
 import pandas as pd
@@ -10,12 +11,22 @@ from PySide6.QtWidgets import QApplication, QDialog, QInputDialog, QLineEdit, QM
 
 from gst_auto.core import exceptions_util
 from gst_auto.core.secrets import missing_required_secrets
-from gst_auto.models import Bill
-from gst_auto.notify.fetch_gmail_attachments import FetchResult, UnmatchedEmail
-from gst_auto.pipeline import bill_review, hygiene, intake, intake_status, master_data
+from gst_auto.models import (
+    Bill,
+    ClientChoice,
+    ClientHygiene,
+    ClientUpload,
+    FetchResult,
+    HygieneReport,
+    NewNotice,
+    UnmatchedEmail,
+    UploadStatusReport,
+)
+from gst_auto.pipeline import bill_review, filing_tracker_and_audit, hygiene, intake, intake_status, master_data, tally_export
 from gst_auto.ui import exceptions_dialog, formatting, main_window, translations
 from gst_auto.ui.bill_edit_dialog import BillEditDialog
 from gst_auto.ui.exceptions_dialog import ExceptionsDialog
+from gst_auto.ui.filing_tracker_dialog import ArnDialog, FilingTrackerDialog, NoticeDialog
 from gst_auto.ui.gmail_fetch_dialog import GmailFetchResultDialog
 from gst_auto.ui.hygiene_dialog import HygieneDialog
 from gst_auto.ui.main_window import MainWindow
@@ -25,6 +36,7 @@ from tests.sample_clients import DEMO_CLIENT, SECOND_CLIENT, held_row, write_hel
 
 if TYPE_CHECKING:
     from collections.abc import Callable
+    from email.message import EmailMessage
     from pathlib import Path
 
     from tests.sample_clients import Workspace
@@ -267,11 +279,11 @@ def test_the_error_check_refuses_a_period_that_is_not_mm_yyyy(monkeypatch: pytes
 def test_the_error_check_dialog_shows_each_client_and_points_to_the_details(tmp_path: Path) -> None:
     app = QApplication.instance() or QApplication([])
     clients = [
-        hygiene.ClientHygiene("C1", "Demo Ltd", 4, 2, 0, 0, hygiene.READY),
-        hygiene.ClientHygiene("C2", "Other Ltd", 1, 0, 3, 2, hygiene.NEEDS_REVIEW),
+        ClientHygiene("C1", "Demo Ltd", 4, 2, 0, 0, hygiene.READY),
+        ClientHygiene("C2", "Other Ltd", 1, 0, 3, 2, hygiene.NEEDS_REVIEW),
     ]
 
-    problems = HygieneDialog(hygiene.HygieneReport("11-2026", clients, tmp_path / "errors.csv"), "en")
+    problems = HygieneDialog(HygieneReport("11-2026", clients, tmp_path / "errors.csv"), "en")
 
     assert [_cell(problems.table, 1, column) for column in range(6)] == [
         "C2 - Other Ltd", "1", "0", "3", "2", "Needs review"]
@@ -279,10 +291,10 @@ def test_the_error_check_dialog_shows_each_client_and_points_to_the_details(tmp_
     assert "2 bill(s) are not checked" in problems.summary.text()
     assert problems.errors_button.isEnabled()
 
-    clear = HygieneDialog(hygiene.HygieneReport("11-2026", clients[:1], None), "en")
+    clear = HygieneDialog(HygieneReport("11-2026", clients[:1], None), "en")
     assert clear.summary.text() == "All clear: none of the 6 approved bill(s) has a GST error."
     assert not clear.errors_button.isEnabled()
-    nothing = HygieneDialog(hygiene.HygieneReport("11-2026", [], None), "ta")
+    nothing = HygieneDialog(HygieneReport("11-2026", [], None), "ta")
     assert "ஒப்புதல் பெற்ற பில்கள் இல்லை" in nothing.summary.text()
     assert app is not None
 
@@ -300,11 +312,11 @@ def test_the_upload_dialog_confirms_who_gets_an_email_before_anything_is_sent(
         encoding="utf-8",
     )
     clients = [
-        intake_status.ClientUpload("C001", "One Ltd", "G1", "Monthly", 0, 0, 0, intake_status.PENDING_UPLOAD, "c1@example.com"),
-        intake_status.ClientUpload("C002", "Two Ltd", "G2", "Monthly", 0, 0, 0, intake_status.PENDING_UPLOAD, ""),
-        intake_status.ClientUpload("C004", "Four Ltd", "G4", "Monthly", 2, 5, 0, intake_status.READY, "c4@example.com"),
+        ClientUpload("C001", "One Ltd", "G1", "Monthly", 0, 0, 0, intake_status.PENDING_UPLOAD, "c1@example.com"),
+        ClientUpload("C002", "Two Ltd", "G2", "Monthly", 0, 0, 0, intake_status.PENDING_UPLOAD, ""),
+        ClientUpload("C004", "Four Ltd", "G4", "Monthly", 2, 5, 0, intake_status.READY, "c4@example.com"),
     ]
-    report = intake_status.UploadStatusReport("11-2026", clients, pending)
+    report = UploadStatusReport("11-2026", clients, pending)
     asked: list[str] = []
     answer = [QMessageBox.StandardButton.No]
 
@@ -344,8 +356,8 @@ def test_the_upload_dialog_sends_nothing_without_gmail_settings_or_anyone_to_ema
     pending = workspace.reports / "11-2026" / "01_Intake" / "pending_reminders_11-2026.csv"
     pending.parent.mkdir(parents=True)
     pending.write_text("client_code,legal_name,gstin,client_email,reminder_text\nC002,Two Ltd,G2,,x\n", encoding="utf-8")
-    waiting = intake_status.ClientUpload("C002", "Two Ltd", "G2", "Monthly", 0, 0, 0, intake_status.PENDING_UPLOAD, "")
-    report = intake_status.UploadStatusReport("11-2026", [waiting], pending)
+    waiting = ClientUpload("C002", "Two Ltd", "G2", "Monthly", 0, 0, 0, intake_status.PENDING_UPLOAD, "")
+    report = UploadStatusReport("11-2026", [waiting], pending)
 
     UploadStatusDialog(report, "en", can_email=False)._send()
     nobody = UploadStatusDialog(report, "en", can_email=True)
@@ -354,7 +366,7 @@ def test_the_upload_dialog_sends_nothing_without_gmail_settings_or_anyone_to_ema
     assert "Gmail sender address and App Password in Settings" in told[0]
     assert told[1].startswith("No reminder can be sent.")
     assert not nobody.send_requested
-    all_in = UploadStatusDialog(intake_status.UploadStatusReport("11-2026", [], None), "en", can_email=True)
+    all_in = UploadStatusDialog(UploadStatusReport("11-2026", [], None), "en", can_email=True)
     assert all_in.summary.text() == "No clients found. Add clients under Master Data first."
     assert not all_in.send_button.isEnabled()
     assert app is not None
@@ -402,6 +414,247 @@ def test_fetching_from_gmail_asks_for_the_gmail_settings_first(monkeypatch: pyte
     assert app is not None
 
 
+GSTIN_DEMO = DEMO_CLIENT["gstin"]
+
+
+def _day(offset: int) -> str:
+    return (date.today() + timedelta(days=offset)).isoformat()
+
+
+def _tracker_dialog(workspace: Workspace, period: str = "04-2020", *, can_email: bool = False) -> FilingTrackerDialog:
+    """A filing tracker for DEMO_CLIENT. Period 04-2020 is long past, so its returns are overdue whatever today is."""
+    workspace.bind(filing_tracker_and_audit)
+    workspace.write_master()
+    return FilingTrackerDialog(
+        filing_tracker_and_audit.load_tracker(period), "en", can_email, lambda: filing_tracker_and_audit.load_tracker(period)
+    )
+
+
+def _answer_arn(monkeypatch: pytest.MonkeyPatch, arn: str, filed: str) -> None:
+    monkeypatch.setattr(ArnDialog, "exec", lambda _self: QDialog.DialogCode.Accepted)
+    monkeypatch.setattr(ArnDialog, "values", lambda _self: (arn, filed))
+
+
+def _answer_notice(monkeypatch: pytest.MonkeyPatch, notice: NewNotice) -> None:
+    monkeypatch.setattr(NoticeDialog, "exec", lambda _self: QDialog.DialogCode.Accepted)
+    monkeypatch.setattr(NoticeDialog, "notice", lambda _self: notice)
+
+
+def _demo_notice(ref: str = "ZD-1", *, issued: int = -10, due: str = "", demand: float = 1500.0) -> NewNotice:
+    return NewNotice(GSTIN_DEMO, "ASMT-10", ref, _day(issued), due, demand, "", "")
+
+
+def test_the_filing_tracker_lists_each_return_and_records_its_arn(workspace: Workspace, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    app = QApplication.instance() or QApplication([])
+    dialog = _tracker_dialog(workspace)
+
+    assert dialog.windowTitle() == "Filing Tracker & Notices - 04-2020 (FY 2020-21)"
+    assert dialog.summary.text() == (
+        "2 return(s) still to file for this period, 2 of them overdue. 0 open notice(s), 0 needing attention now.")
+    assert [_cell(dialog.returns_table, row, 1) for row in range(2)] == ["GSTR-1", "GSTR-3B"]
+    assert [_cell(dialog.returns_table, 0, column) for column in (0, 2, 3, 4)] == [
+        "C999 - Demo Engineering Pvt Ltd", "2020-05-11", "Overdue", ""]
+
+    dialog.returns_table.selectRow(0)
+    _answer_arn(monkeypatch, "AA0420000001", "2020-05-08")
+    dialog._record_filing()
+
+    assert [_cell(dialog.returns_table, 0, column) for column in (3, 4, 5, 6)] == [
+        "Filed on time", "AA0420000001", "2020-05-08", "0.00"]
+    assert dialog.summary.text().startswith("1 return(s) still to file for this period, 1 of them overdue.")
+    assert dialog.returns_table.currentRow() == 0  # the selection survives the refresh
+    assert app is not None
+
+
+def test_the_filing_tracker_asks_for_a_selection_and_reports_a_refusal(
+    workspace: Workspace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    app = QApplication.instance() or QApplication([])
+    told: list[str] = []
+    monkeypatch.setattr(QMessageBox, "information", lambda _p, _t, message: told.append(message))
+    monkeypatch.setattr(QMessageBox, "warning", lambda _p, _t, message: told.append(message))
+    dialog = _tracker_dialog(workspace)
+
+    dialog._record_filing()
+    dialog._record_reply()
+
+    assert told == ["Select a return in the list first.", "Select a notice in the list first."]
+    dialog.returns_table.selectRow(1)
+    filing_register = workspace.reports / "annual" / "2020-21" / "filing_register_2020-21.csv"
+    filing_register.unlink()  # the register disappears behind the dialog's back
+    _answer_arn(monkeypatch, "AA0420000002", "2020-05-18")
+    dialog._record_filing()
+    assert told[-1].startswith("Open the filing tracker for 04-2020 first")  # a refusal is shown, not raised
+    assert app is not None
+
+
+def test_a_notice_is_added_replied_to_and_replaced_only_when_confirmed(
+    workspace: Workspace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    app = QApplication.instance() or QApplication([])
+    dialog = _tracker_dialog(workspace)
+
+    _answer_notice(monkeypatch, _demo_notice())
+    dialog._add_notice()
+
+    assert dialog.tabs.currentIndex() == 1
+    assert [_cell(dialog.notices_table, 0, column) for column in (1, 2, 4, 5)] == [
+        "ASMT-10", "ZD-1", "Open: 20 day(s) left", "1,500.00"]
+    assert dialog.summary.text().endswith("1 open notice(s), 0 needing attention now.")
+    assert dialog.record_reply_button.isEnabled()
+
+    answers = [QMessageBox.StandardButton.No]
+    monkeypatch.setattr(QMessageBox, "question", lambda *_args: answers[0])
+    _answer_notice(monkeypatch, _demo_notice("zd-1", demand=9.0))
+    dialog._add_notice()  # same reference, operator says no
+    assert _cell(dialog.notices_table, 0, 5) == "1,500.00"
+    answers[0] = QMessageBox.StandardButton.Yes
+    dialog._add_notice()
+    assert dialog.notices_table.rowCount() == 1
+    assert _cell(dialog.notices_table, 0, 5) == "9.00"
+
+    dialog.notices_table.selectRow(0)
+    _answer_arn(monkeypatch, "AA2020000009", _day(0))
+    dialog._record_reply()
+
+    assert [_cell(dialog.notices_table, 0, column) for column in (4, 6)] == ["Replied", "AA2020000009"]
+    assert dialog.summary.text().endswith("0 open notice(s), 0 needing attention now.")
+    assert not dialog.record_reply_button.isEnabled()
+    assert not dialog.alerts_button.isEnabled()
+    assert app is not None
+
+
+def test_an_overdue_or_urgent_notice_says_so(workspace: Workspace, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    app = QApplication.instance() or QApplication([])
+    dialog = _tracker_dialog(workspace)
+    for ref, due in (("LATE", -3), ("SOON", 5), ("FAR", 40)):
+        _answer_notice(monkeypatch, _demo_notice(ref, due=_day(due)))
+        dialog._add_notice()
+
+    shown = {_cell(dialog.notices_table, row, 2): _cell(dialog.notices_table, row, 4) for row in range(3)}
+
+    assert shown == {"LATE": "Overdue by 3 day(s)", "SOON": "Urgent: 5 day(s) left", "FAR": "Open: 40 day(s) left"}
+    assert dialog.summary.text().endswith("3 open notice(s), 2 needing attention now.")
+    assert app is not None
+
+
+def test_the_notice_form_checks_what_it_is_given(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    app = QApplication.instance() or QApplication([])
+    warned: list[str] = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda _p, _t, message: warned.append(message))
+    form = NoticeDialog([ClientChoice("C999", "Demo", GSTIN_DEMO)], "en")
+
+    form.accept()  # no reference yet
+    form.reference_input.setText(" ZD-7 ")
+    form.demand_input.setText("abc")
+    form.accept()
+    form.demand_input.setText("1,500.50")
+    form.accept()
+
+    assert warned == ["Enter the notice's reference ID.", "The demand amount must be a number."]
+    assert form.result() == 1
+    standard = form.notice()
+    assert (standard.gstin, standard.form_type, standard.ref_id, standard.demand, standard.due_date) == (
+        GSTIN_DEMO, "ASMT-10", "ZD-7", 1500.5, "")
+    form.standard_due.setChecked(False)
+    assert form.notice().due_date == _day(30)
+    assert app is not None
+
+
+def test_an_arn_form_refuses_a_blank_or_malformed_arn(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    app = QApplication.instance() or QApplication([])
+    warned: list[str] = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda _p, _t, message: warned.append(message))
+    form = ArnDialog("Record Filing", "heading", "Filed on", "en")
+
+    for bad in ("", "AA 12", "AA-12"):
+        form.arn_input.setText(bad)
+        form.accept()
+    assert len(warned) == 3
+    assert form.result() == 0
+    form.arn_input.setText(" aa1234 ")
+    form.accept()
+
+    assert form.result() == 1
+    assert form.values() == ("AA1234", _day(0))
+    assert app is not None
+
+
+class _Outbox:
+    def __init__(self) -> None:
+        self.sent: list[EmailMessage] = []
+
+    def send_message(self, msg: EmailMessage) -> None:
+        self.sent.append(msg)
+
+    def quit(self) -> None:
+        pass
+
+
+def test_partner_alerts_are_previewed_confirmed_and_not_repeated(workspace: Workspace, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    app = QApplication.instance() or QApplication([])
+    told: list[str] = []
+    monkeypatch.setattr(QMessageBox, "information", lambda _p, _t, message: told.append(message))
+    monkeypatch.setattr(QMessageBox, "warning", lambda _p, _t, message: told.append(message))
+    asked: list[str] = []
+
+    def answer_yes(box: QMessageBox) -> QMessageBox.StandardButton:
+        asked.append(box.text() + "|" + box.detailedText())
+        return QMessageBox.StandardButton.Yes
+
+    monkeypatch.setattr(QMessageBox, "exec", answer_yes)
+    outbox = _Outbox()
+    monkeypatch.setattr(filing_tracker_and_audit, "open_smtp", lambda _sender, _password: outbox)
+    for name in ("GMAIL_SENDER", "GMAIL_APP_PASSWORD", "PARTNER_ALERT_EMAILS"):
+        monkeypatch.delenv(name, raising=False)
+    dialog = _tracker_dialog(workspace, can_email=False)
+    _answer_notice(monkeypatch, _demo_notice("SOON", due=_day(1)))
+    dialog._add_notice()
+
+    dialog._email_alerts()  # no Gmail settings
+    assert "Gmail sender address and App Password in Settings" in told[-1]
+
+    dialog.can_email = True
+    dialog._email_alerts()  # Gmail is set, but nobody to tell
+    assert told[-1].startswith("No one to email")
+
+    monkeypatch.setenv("GMAIL_SENDER", "firm@example.com")
+    monkeypatch.setenv("GMAIL_APP_PASSWORD", "pw")
+    monkeypatch.setenv("PARTNER_ALERT_EMAILS", "partner@example.com")
+    dialog._email_alerts()
+
+    assert asked == ["Email 1 urgent notice(s) to partner@example.com?|[CRITICAL_48H] C999 - ASMT-10 SOON (" + _day(1) + ")"]
+    (message,) = outbox.sent
+    assert message["To"] == "partner@example.com"
+    assert told[-1] == "The partners were emailed about 1 notice(s)."
+    dialog._email_alerts()
+    assert told[-1].startswith("No new alerts")
+    assert len(outbox.sent) == 1
+    assert app is not None
+
+
+def test_the_filing_tracker_menu_item_works_without_api_keys(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    app = QApplication.instance() or QApplication([])
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    window = MainWindow()
+
+    assert window.filing_tracker_action.isEnabled()
+    window.language_combo.setCurrentIndex(window.language_combo.findData("ta"))
+    assert window.filing_tracker_action.text() == "தாக்கல் கண்காணிப்பு & அறிவிப்புகள்..."
+    window._set_busy(True)
+    assert not window.filing_tracker_action.isEnabled()
+    window.close()
+    assert app is not None
+
+
 @pytest.fixture
 def held(workspace: Workspace, monkeypatch: pytest.MonkeyPatch) -> Workspace:
     """Three clients, with room for held bills: DEMO_CLIENT (C999), a third (C300) and SECOND_CLIENT (C200)."""
@@ -412,6 +665,53 @@ def held(workspace: Workspace, monkeypatch: pytest.MonkeyPatch) -> Workspace:
     workspace.write_master(DEMO_CLIENT, third, SECOND_CLIENT)
     workspace.period_dir(SECOND_CLIENT)
     return workspace
+
+
+def test_the_tally_export_is_held_while_bills_wait_in_exceptions(held: Workspace, monkeypatch: pytest.MonkeyPatch) -> None:
+    app = QApplication.instance() or QApplication([])
+    write_held(held, DEMO_CLIENT, held_row("INV-1"), held_row("INV-2"))
+    exceptions_util.record_intake_failure(held.period_dir(DEMO_CLIENT) / "03_Exceptions", "scan.pdf", "429 rate limit")
+    questions: list[str] = []
+    answer = [QMessageBox.StandardButton.No]
+
+    def ask(_parent: object, _title: str, message: str) -> QMessageBox.StandardButton:
+        questions.append(message)
+        return answer[0]
+
+    def must_not_export(*_args: object, **_kwargs: object) -> list[Path]:
+        raise AssertionError("exported while bills were held")
+
+    monkeypatch.setattr(QMessageBox, "question", ask)
+    monkeypatch.setattr(tally_export, "export_tally_xml", must_not_export)
+    opened: list[bool] = []
+    window = MainWindow()
+    monkeypatch.setattr(window, "_open_exceptions", lambda: opened.append(True))
+    monkeypatch.setattr(window, "_run_worker", lambda *_args: (_ for _ in ()).throw(AssertionError("started the export")))
+
+    window._export_tally()  # the operator declines to open Exceptions
+
+    assert "3 held bill(s) or unreadable file(s) for 11-2026 are still in Exceptions" in questions[0]
+    assert opened == []
+    assert not window._busy
+    answer[0] = QMessageBox.StandardButton.Yes
+    window._export_tally()
+    assert opened == [True]
+    window.close()
+    assert app is not None
+
+
+def test_the_tally_export_runs_when_nothing_waits_in_exceptions(held: Workspace, monkeypatch: pytest.MonkeyPatch) -> None:
+    app = QApplication.instance() or QApplication([])
+    started: list[str] = []
+    monkeypatch.setattr(QMessageBox, "question", lambda *_args: (_ for _ in ()).throw(AssertionError("asked")))
+    window = MainWindow()
+    monkeypatch.setattr(window, "_run_worker", lambda message, *_args: started.append(message))
+
+    window._export_tally()
+
+    assert started == ["Exporting approved bills..."]
+    window.close()
+    assert app is not None
 
 
 def test_exceptions_dialog_lists_held_bills_and_failed_files(held: Workspace) -> None:

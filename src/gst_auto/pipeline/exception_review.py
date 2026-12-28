@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import csv
 import shutil
-from dataclasses import dataclass, field, replace
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING
 import pandas as pd
 
 from gst_auto.core import exceptions_util
-from gst_auto.models import Bill, HeldBill
+from gst_auto.models import Bill, HeldBill, MoveResult
 from gst_auto.pipeline import bill_edit, bill_review, intake
 from gst_auto.pipeline.bill_checks import NOTE_SEPARATOR, review_notes
 
@@ -240,14 +240,6 @@ def discard_exception(period: str, client_code: str, record_hash: str, reason: s
 
 
 # ---------- move to another client ----------
-@dataclass(frozen=True)
-class MoveResult:
-    record_hash: str
-    target_code: str
-    released: bool  # True: in the target client's review queue. False: held there for another reason
-    reasons: list[str] = field(default_factory=list)
-
-
 def move_targets(period: str) -> list[tuple[str, str]]:
     """``(client_code, gstin)`` of every client the bill could be moved to."""
     return [(code, gstin) for code, gstin, _ in bill_review.client_periods(period)]

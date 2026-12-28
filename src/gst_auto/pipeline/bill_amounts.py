@@ -6,11 +6,10 @@ the taxes, and the tax is CGST + SGST within the supplier's state or IGST across
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from gst_auto.core.gstin import VALID_STATE_CODES
-from gst_auto.models import Amounts, LineItem
+from gst_auto.models import Amounts, LineItem, TaxSplit
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
@@ -41,13 +40,6 @@ def parse_amount(value: object, label: str) -> float:
 
 def money(value: float) -> str:
     return f"{value:.2f}"
-
-
-@dataclass(frozen=True, slots=True)
-class TaxSplit:
-    cgst: float = 0.0
-    sgst: float = 0.0
-    igst: float = 0.0
 
 
 def amounts_from_text(values: Mapping[str, object]) -> Amounts:

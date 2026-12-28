@@ -9,40 +9,21 @@ from __future__ import annotations
 import csv
 import re
 import shutil
-from dataclasses import dataclass, field
 from datetime import datetime
 from typing import TYPE_CHECKING
 
 import pandas as pd
 
-from gst_auto.core import data_paths
+from gst_auto.models import Dataset, ImportResult
 from gst_auto.pipeline.setup_clients import GSTIN_REGEX, sanitize_code
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
     from pathlib import Path
 
 EMAIL_REGEX = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 FREQUENCIES = {"monthly": "Monthly", "quarterly": "Quarterly"}
 EXCEL_SUFFIXES = {".xlsx", ".xlsm", ".xls"}
 CSV_SUFFIXES = {".csv", ".txt"}
-
-
-@dataclass(frozen=True)
-class Dataset:
-    name: str
-    filename: str
-    columns: tuple[str, ...]
-    key: str
-    required: tuple[str, ...]
-    aliases: dict[str, str]
-    hints: dict[str, str]
-    clean: Callable[[dict[str, str]], dict[str, str]]
-    defaults: dict[str, str] = field(default_factory=dict)
-
-    @property
-    def path(self) -> Path:
-        return data_paths.data_file(self.filename)
 
 
 def _normalise_header(header: object) -> str:
@@ -148,20 +129,6 @@ VENDORS = Dataset(
 )
 
 DATASETS = {dataset.name: dataset for dataset in (CLIENTS, VENDORS)}
-
-
-@dataclass
-class ImportResult:
-    dataset: str
-    added: int = 0
-    updated: int = 0
-    unchanged: int = 0
-    skipped: list[tuple[int, str]] = field(default_factory=list)
-    backup: Path | None = None
-
-    @property
-    def changed(self) -> bool:
-        return bool(self.added or self.updated)
 
 
 def _read_csv_rows(path: Path) -> list[dict[str, str]]:

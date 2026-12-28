@@ -1,0 +1,67 @@
+"""Typed records shared by the pipeline, the notification code and the desktop app.
+
+Plain data only: no file access and no knowledge of the pipeline modules that produce them, so any module can
+import them without a cycle. Everything is importable from here, e.g. ``from gst_auto.models import Bill``.
+
+- ``bill``: a bill, its amounts and line items, a held bill, and the results of editing and moving them
+- ``master``: master data sets and the result of importing one
+- ``compliance``: the GST error check, client uploads, and the filing tracker with its notices
+- ``mail``: reminder emails and bills fetched from Gmail
+
+New dataclasses belong in one of these modules (or a new one here), not in the code that uses them.
+"""
+from gst_auto.models.bill import (
+    Amounts,
+    Bill,
+    HeldBill,
+    LineItem,
+    MoveResult,
+    PreparedEdit,
+    TaxSplit,
+    as_number,
+    as_text,
+    parse_items,
+)
+from gst_auto.models.compliance import (
+    ClientChoice,
+    ClientHygiene,
+    ClientUpload,
+    FilingRow,
+    HygieneReport,
+    NewNotice,
+    NoticeAlert,
+    NoticeRow,
+    TrackerSnapshot,
+    UploadStatusReport,
+)
+from gst_auto.models.mail import FetchResult, ReminderResult, ReminderTarget, UnmatchedEmail
+from gst_auto.models.master import Dataset, ImportResult
+
+__all__ = [
+    "Amounts",
+    "Bill",
+    "ClientChoice",
+    "ClientHygiene",
+    "ClientUpload",
+    "Dataset",
+    "FetchResult",
+    "FilingRow",
+    "HeldBill",
+    "HygieneReport",
+    "ImportResult",
+    "LineItem",
+    "MoveResult",
+    "NewNotice",
+    "NoticeAlert",
+    "NoticeRow",
+    "PreparedEdit",
+    "ReminderResult",
+    "ReminderTarget",
+    "TaxSplit",
+    "TrackerSnapshot",
+    "UnmatchedEmail",
+    "UploadStatusReport",
+    "as_number",
+    "as_text",
+    "parse_items",
+]

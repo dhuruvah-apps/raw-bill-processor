@@ -24,6 +24,8 @@ from gst_auto.ui.translations import text
 if TYPE_CHECKING:
     from pathlib import Path
 
+    from gst_auto.models import HygieneReport
+
 COLUMNS = ("client", "hy_sales_ok", "hy_purchases_ok", "hy_flagged", "hy_waiting", "hy_status")
 STATUS_KEYS = {
     hygiene.READY: "hy_status_ready",
@@ -42,7 +44,7 @@ def reports_folder(period: str) -> Path:
 
 
 class HygieneDialog(QDialog):
-    def __init__(self, report: hygiene.HygieneReport, language: str, parent: QWidget | None = None) -> None:
+    def __init__(self, report: HygieneReport, language: str, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.report = report
         self.language = language

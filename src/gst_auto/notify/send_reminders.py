@@ -3,7 +3,6 @@ import smtplib
 import socket
 import sys
 import time
-from dataclasses import dataclass, field
 from datetime import datetime
 from email.message import EmailMessage
 from pathlib import Path
@@ -12,6 +11,7 @@ from typing import Literal
 from gst_auto.core import report_paths
 from gst_auto.core.log_config import setup_logging
 from gst_auto.core.mail import gmail_credentials, open_smtp, practice_name
+from gst_auto.models import ReminderResult, ReminderTarget
 
 # Force IPv4 (AF_INET) so Indian mobile hotspots don't hang on IPv6 routes
 _orig_getaddrinfo = socket.getaddrinfo
@@ -43,22 +43,6 @@ DELAY_SECONDS = 2.0  # Gentle pacing between emails
 SEND = "SEND"
 NO_EMAIL = "NO_EMAIL"
 ALREADY_SENT = "ALREADY_SENT"
-
-
-@dataclass(frozen=True)
-class ReminderTarget:
-    code: str
-    name: str
-    gstin: str
-    email: str
-    action: str  # SEND, NO_EMAIL or ALREADY_SENT
-
-
-@dataclass(frozen=True)
-class ReminderResult:
-    sent: int
-    skipped: int
-    failed: list[tuple[str, str]] = field(default_factory=list)  # (client, why the email could not be sent)
 
 
 def _pending_csv(period: str) -> Path:

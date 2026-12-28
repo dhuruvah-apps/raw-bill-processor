@@ -8,7 +8,7 @@ from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QPlainTextEdit, QPus
 from gst_auto.ui.translations import text
 
 if TYPE_CHECKING:
-    from gst_auto.notify.fetch_gmail_attachments import FetchResult
+    from gst_auto.models import FetchResult
 
 
 class GmailFetchResultDialog(QDialog):

@@ -15,10 +15,12 @@ from gst_auto.ui.translations import text
 if TYPE_CHECKING:
     from PySide6.QtWidgets import QWidget
 
+    from gst_auto.models import Dataset, ImportResult
+
 MAX_LISTED_SKIPS = 25
 
 
-def _summary(result: master_data.ImportResult, language: str, folders_ready: bool) -> tuple[str, str]:
+def _summary(result: ImportResult, language: str, folders_ready: bool) -> tuple[str, str]:
     lines = [
         text(
             "import_done",
@@ -45,7 +47,7 @@ def _summary(result: master_data.ImportResult, language: str, folders_ready: boo
     return "\n".join(lines), details
 
 
-def import_master_data(parent: QWidget, dataset: master_data.Dataset, language: str) -> None:
+def import_master_data(parent: QWidget, dataset: Dataset, language: str) -> None:
     filename, _ = QFileDialog.getOpenFileName(
         parent,
         text("import_title", language),
@@ -72,7 +74,7 @@ def import_master_data(parent: QWidget, dataset: master_data.Dataset, language: 
     box.exec()
 
 
-def generate_template(parent: QWidget, dataset: master_data.Dataset, language: str) -> None:
+def generate_template(parent: QWidget, dataset: Dataset, language: str) -> None:
     default_name = str(data_paths.data_file(f"{dataset.name}_template.xlsx"))
     filename, _ = QFileDialog.getSaveFileName(
         parent,

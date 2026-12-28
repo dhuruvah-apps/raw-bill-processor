@@ -12,6 +12,7 @@ from typing import Any, NoReturn
 import pandas as pd
 import pytest
 
+from gst_auto.models import UnmatchedEmail
 from gst_auto.notify import fetch_gmail_attachments as gmail
 from gst_auto.notify import send_reminders as reminders
 from gst_auto.notify import send_vendor_reminders as vendors
@@ -536,7 +537,7 @@ def test_fetch_files_each_clients_bills_and_lists_the_senders_it_could_not_match
     result = gmail.fetch_attachments_and_approvals(PERIOD)
 
     assert (result.saved_files, result.clients, result.approvals) == (1, ["C999"], 0)
-    assert result.unmatched == [gmail.UnmatchedEmail("stranger@example.com", "Invoices", 1)]
+    assert result.unmatched == [UnmatchedEmail("stranger@example.com", "Invoices", 1)]
     assert (workspace.period_dir(workspace.client, PERIOD) / "01_Raw_Uploads" / "sales.pdf").read_bytes() == b"%PDF bill"
     assert set(mailbox.fetched_as) == {"(BODY.PEEK[])"}  # reading must not mark anyone's email as read
     assert mailbox.logged_out

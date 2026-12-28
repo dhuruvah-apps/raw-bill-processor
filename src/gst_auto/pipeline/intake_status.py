@@ -1,6 +1,5 @@
 import csv
 import sys
-from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
@@ -11,6 +10,7 @@ from gst_auto.core.exceptions_util import clear_report_csv
 from gst_auto.core.log_config import setup_logging
 from gst_auto.core.periods import financial_year
 from gst_auto.core.workspace import CLIENTS_DIR
+from gst_auto.models import ClientUpload, UploadStatusReport
 
 BASE_DIR = CLIENTS_DIR
 MASTER_CSV = data_paths.data_file("client_master.csv")
@@ -24,28 +24,9 @@ NEEDS_REVIEW = "NEEDS_REVIEW"
 READY = "READY_FOR_STEP3"
 
 
-@dataclass(frozen=True)
-class ClientUpload:
-    code: str
-    name: str
-    gstin: str
-    frequency: str
-    files: int  # files received: waiting, archived or failed
-    clean: int  # bills read without problems
-    exceptions: int  # held bills and failed files
-    status: str
-    email: str
-
-
-@dataclass(frozen=True)
-class UploadStatusReport:
-    period: str
-    clients: list[ClientUpload]
-    reminders_file: Path | None  # the follow-up list for clients with no uploads, when there is one
-
-    @property
-    def pending(self) -> list[ClientUpload]:
-        return [client for client in self.clients if client.status == PENDING_UPLOAD]
+def pending_uploads(report: UploadStatusReport) -> list[ClientUpload]:
+    """The clients who have not uploaded anything for the period."""
+    return [client for client in report.clients if client.status == PENDING_UPLOAD]
 
 
 def count_csv_rows(csv_path: Path) -> int:

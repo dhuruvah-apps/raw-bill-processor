@@ -185,3 +185,29 @@ class HeldBill:
     @property
     def record_hash(self) -> str:
         return self.bill.record_hash
+
+
+@dataclass(frozen=True, slots=True)
+class TaxSplit:
+    cgst: float = 0.0
+    sgst: float = 0.0
+    igst: float = 0.0
+
+
+@dataclass(frozen=True)
+class PreparedEdit:
+    """A validated correction, ready to be written."""
+
+    updated: Bill  # the whole bill after the change, with its new record_hash
+    cleaned: dict[str, str]  # only the fields that changed, in their stored form
+    items: tuple[LineItem, ...] | None  # the new line items, or None when they are unchanged
+    money_changed: bool  # amounts, place of supply or items changed, so the consistency rules were applied
+    new_hash: str
+
+
+@dataclass(frozen=True)
+class MoveResult:
+    record_hash: str
+    target_code: str
+    released: bool  # True: in the target client's review queue. False: held there for another reason
+    reasons: list[str] = field(default_factory=list)

@@ -25,6 +25,8 @@ from gst_auto.ui.translations import text
 if TYPE_CHECKING:
     from pathlib import Path
 
+    from gst_auto.models import UploadStatusReport
+
 COLUMNS = ("client", "us_files", "us_clean", "us_exceptions", "us_status")
 STATUS_KEYS = {
     intake_status.FOLDER_MISSING: "us_st_folder_missing",
@@ -40,7 +42,7 @@ class UploadStatusDialog(QDialog):
     """`send_requested` tells the caller to send the reminders (it does that in the background)."""
 
     def __init__(
-        self, report: intake_status.UploadStatusReport, language: str, can_email: bool, parent: QWidget | None = None
+        self, report: UploadStatusReport, language: str, can_email: bool, parent: QWidget | None = None
     ) -> None:
         super().__init__(parent)
         self.report = report
@@ -75,7 +77,7 @@ class UploadStatusDialog(QDialog):
 
         buttons = QHBoxLayout()
         self.send_button = QPushButton(text("us_send", language))
-        self.send_button.setEnabled(bool(report.pending))
+        self.send_button.setEnabled(bool(intake_status.pending_uploads(report)))
         self.send_button.clicked.connect(self._send)
         reports = QPushButton(text("open_reports_folder", language))
         reports.clicked.connect(self._open_reports)
@@ -91,8 +93,9 @@ class UploadStatusDialog(QDialog):
         report = self.report
         if not report.clients:
             return text("us_none", self.language)
-        if report.pending:
-            return text("us_summary", self.language, pending=len(report.pending), total=len(report.clients))
+        pending = intake_status.pending_uploads(report)
+        if pending:
+            return text("us_summary", self.language, pending=len(pending), total=len(report.clients))
         return text("us_all_in", self.language, total=len(report.clients))
 
     def _send(self) -> None:

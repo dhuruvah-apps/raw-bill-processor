@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import pytest
 
-from gst_auto.models import Amounts, LineItem
+from gst_auto.models import Amounts, LineItem, TaxSplit
 from gst_auto.pipeline import bill_amounts as amounts
 
 CLIENT = "33AABCT1234D1Z1"  # Tamil Nadu
@@ -83,8 +83,8 @@ def test_no_tax_means_no_split_rules_and_a_bad_state_code_is_reported() -> None:
 
 # ---------- line items ----------
 def test_item_tax_is_split_for_the_kind_of_supply() -> None:
-    assert amounts.item_tax(1000, 18, inter_state=True) == amounts.TaxSplit(igst=180.0)
-    assert amounts.item_tax(1000, 18, inter_state=False) == amounts.TaxSplit(cgst=90.0, sgst=90.0)
+    assert amounts.item_tax(1000, 18, inter_state=True) == TaxSplit(igst=180.0)
+    assert amounts.item_tax(1000, 18, inter_state=False) == TaxSplit(cgst=90.0, sgst=90.0)
 
 
 def test_amounts_are_worked_out_from_the_items() -> None:

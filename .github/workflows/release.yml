@@ -83,7 +83,7 @@ jobs:
         with:
           dotnet-version: 8.0.x
 
-      - name: Build the program folder, installer and ZIP
+      - name: Build the program folder and installer
         run: poetry run build-app
 
       - name: Check the build outputs
@@ -91,13 +91,13 @@ jobs:
         env:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
-          foreach ($file in "dist/RawBillProcessor-$($env:VERSION).msi", "dist/RawBillProcessor-$($env:VERSION).zip", "dist/SHA256SUMS.txt") {
+          foreach ($file in "dist/RawBillProcessor-$($env:VERSION).msi", "dist/SHA256SUMS.txt") {
             if (-not (Test-Path -LiteralPath $file)) { throw "The build did not produce $file." }
             "{0}  {1:N1} MB" -f $file, ((Get-Item -LiteralPath $file).Length / 1MB)
           }
 
-      # Only the installer is kept: it is what gets signed, and the checksum and ZIP are made from the final
-      # (signed) file when publishing.
+      # Only the installer is kept: it is what gets signed, and the checksum is made from the final (signed)
+      # file when publishing.
       - name: Keep the installer
         id: upload
         uses: actions/upload-artifact@v4
@@ -187,9 +187,9 @@ jobs:
           }
           Copy-Item -LiteralPath $signed.FullName -Destination $unsigned -Force
 
-      - name: Make the checksum and the ZIP
+      - name: Make the checksum
         shell: pwsh
-        run: ./scripts/package_release.ps1 -Installer "dist/RawBillProcessor-$($env:VERSION).msi" -Version $env:VERSION -EnvExample .env.example -OutDir dist
+        run: ./scripts/write_checksum.ps1 -Installer "dist/RawBillProcessor-$($env:VERSION).msi" -Version $env:VERSION -OutDir dist
 
       - name: Write the release notes from the changelog
         shell: pwsh
@@ -205,8 +205,7 @@ jobs:
             "### Install",
             "",
             "Download **RawBillProcessor-$($env:VERSION).msi** and run it. It installs for the current user and upgrades an older version in place; your data, settings and reports are kept.",
-            "Check the download against ``SHA256SUMS.txt`` (PowerShell: ``Get-FileHash .\RawBillProcessor-$($env:VERSION).msi``).",
-            "``RawBillProcessor-$($env:VERSION).zip`` holds the same installer with ``.env.example`` and the checksum."
+            "Check the download against ``SHA256SUMS.txt`` (PowerShell: ``Get-FileHash .\RawBillProcessor-$($env:VERSION).msi``)."
           )
           if ($env:SIGNED -eq 'true') {
             $install += @(
@@ -230,7 +229,6 @@ jobs:
         run: |
           $assets = @(
             "dist/RawBillProcessor-$($env:VERSION).msi",
-            "dist/RawBillProcessor-$($env:VERSION).zip",
             "dist/SHA256SUMS.txt"
           )
           gh release view $env:TAG *> $null

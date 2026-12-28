@@ -36,9 +36,8 @@ installer, EXE properties and file names follow it.
     ```
 
     This produces the program folder `dist\RawBillProcessor\` (`RawBillProcessor.exe` plus an `_internal`
-    folder), `dist\RawBillProcessor-<version>.msi` and a release ZIP. The MSI is the only thing to ship: it
-    installs the whole folder, so the ZIP contains just the installer, its SHA-256 checksum and `.env.example`.
-    `dist\SHA256SUMS.txt` lists the MSI's hash.
+    folder) and `dist\RawBillProcessor-<version>.msi`, which installs the whole folder and is the only thing to
+    ship. `dist\SHA256SUMS.txt` lists the MSI's hash.
 
     The app is a folder rather than one self-extracting file, so it starts without unpacking about 280 MB on
     every launch. The build needs no Node.js: the logo PNG and ICO in `packaging\` are committed assets, so
@@ -64,8 +63,8 @@ installer, EXE properties and file names follow it.
 2. **Sign** (only once SignPath is set up, see below): sends the installer to SignPath and waits for the
    signed one. Until then this job is skipped.
 3. **Publish**: takes the signed installer (or the unsigned one while signing is not set up), makes the
-   SHA-256 checksum and the ZIP from that final file, and creates the GitHub release for the tag with the MSI,
-   the ZIP and `SHA256SUMS.txt`. The release notes are the tag's section of `CHANGELOG.md`, followed by short
+   SHA-256 checksum from that final file, and creates the GitHub release for the tag with the MSI and
+   `SHA256SUMS.txt`. The release notes are the tag's section of `CHANGELOG.md`, followed by short
    install instructions and, for a signed release, the code signing policy line. Re-running a failed publish
    updates the existing release instead of failing.
 

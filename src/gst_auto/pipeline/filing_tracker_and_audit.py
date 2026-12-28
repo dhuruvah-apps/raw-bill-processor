@@ -2,10 +2,7 @@ import csv
 import hashlib
 import json
 import os
-import smtplib
-import ssl
 import sys
-import time
 from datetime import date, datetime, timedelta
 from email.message import EmailMessage
 from pathlib import Path
@@ -15,18 +12,15 @@ import pandas as pd
 
 from gst_auto.core import data_paths, report_paths
 from gst_auto.core.log_config import setup_logging
-from gst_auto.core.mail import SMTP_HOST, SMTP_PORT, practice_name
+from gst_auto.core.mail import gmail_credentials, open_smtp, practice_name
+from gst_auto.core.periods import financial_year, fy_periods
 from gst_auto.core.workspace import CLIENTS_DIR, ENV_FILE
+from gst_auto.models import ClientChoice, FilingRow, NoticeAlert, NoticeRow, TrackerSnapshot
 
 BASE_DIR = CLIENTS_DIR
 MASTER_CSV = data_paths.data_file("client_master.csv")
-FINANCIAL_YEAR = "2026-27"
 DEFAULT_PERIOD = "11-2026"
 
-FY_PERIODS = [
-    "04-2026", "05-2026", "06-2026", "07-2026", "08-2026", "09-2026",
-    "10-2026", "11-2026", "12-2026", "01-2027", "02-2027", "03-2027"
-]
 QRMP_QUARTER_END_MONTHS = {6, 9, 12, 3}
 QRMP_GROUP1_STATES = {"33", "32", "29", "36", "37", "34", "35", "31", "27", "24", "22", "23", "30", "26"}
 
@@ -68,6 +62,10 @@ NOTICE_DEFAULT_SLA_DAYS = {
     "RFD-08": 15,
     "SUMMONS": 7,
 }
+
+def current_financial_year() -> str:
+    """The financial year of today's date: where notices are filed unless another year is given."""
+    return financial_year(date.today().strftime("%m-%Y"))
 
 def load_env_if_needed() -> None:
     env_path = ENV_FILE
@@ -134,7 +132,7 @@ def calculate_late_fee_and_interest(
 
 def load_period_metrics(code: str, gstin: str, period: str) -> PeriodMetrics:
     fp = period.replace("-", "")
-    period_dir = BASE_DIR / f"{code}_{gstin}" / FINANCIAL_YEAR / period
+    period_dir = BASE_DIR / f"{code}_{gstin}" / financial_year(period) / period
 
     sales_csv = period_dir / "02_Processed" / "sales_hygiene_passed.csv"
     purch_csv = period_dir / "02_Processed" / "purchase_hygiene_passed.csv"
@@ -190,8 +188,11 @@ def load_period_metrics(code: str, gstin: str, period: str) -> PeriodMetrics:
         "client_approved": client_approved,
     }
 
-def sync_filing_register(clients: list[dict[str, str]], target_periods: list[str]) -> pd.DataFrame:
-    reg_path = report_paths.annual_report(FINANCIAL_YEAR, f"filing_register_{FINANCIAL_YEAR}.csv")
+def sync_filing_register(clients: list[dict[str, str]], target_periods: list[str], fy: str | None = None) -> pd.DataFrame:
+    """Bring the financial year's filing register up to date for the periods. `fy` defaults to the year of the
+    first period."""
+    fy = fy or financial_year(target_periods[0])
+    reg_path = report_paths.annual_report(fy, f"filing_register_{fy}.csv")
     columns = [
         "client_code", "legal_name", "gstin", "filing_frequency", "period",
         "return_type", "due_date", "filing_status", "arn", "filed_date",
@@ -217,7 +218,7 @@ def sync_filing_register(clients: list[dict[str, str]], target_periods: list[str
             ret_types = ["GSTR1", "GSTR3B"] if (freq.upper() != "QRMP" or m_int in QRMP_QUARTER_END_MONTHS) else ["GSTR1"]
             metrics = load_period_metrics(code, gstin, period)
 
-            ack_dir = BASE_DIR / f"{code}_{gstin}" / FINANCIAL_YEAR / period / "08_Filed_Acknowledgments"
+            ack_dir = BASE_DIR / f"{code}_{gstin}" / financial_year(period) / period / "08_Filed_Acknowledgments"
             ack_dir.mkdir(parents=True, exist_ok=True)
             ack_hashes = {
                 rt: sha256_file(p)
@@ -288,8 +289,9 @@ def sync_filing_register(clients: list[dict[str, str]], target_periods: list[str
     return reg_df
 
 # ================= PORTAL NOTICE & DRC-01 / ASMT-10 TRACKER =================
-def sync_and_evaluate_notices(clients: list[dict[str, str]]) -> pd.DataFrame:
-    notice_csv = report_paths.annual_report(FINANCIAL_YEAR, f"gst_notices_register_{FINANCIAL_YEAR}.csv")
+def sync_and_evaluate_notices(clients: list[dict[str, str]], fy: str | None = None) -> pd.DataFrame:
+    fy = fy or current_financial_year()
+    notice_csv = report_paths.annual_report(fy, f"gst_notices_register_{fy}.csv")
     columns = [
         "notice_ref_id", "client_code", "legal_name", "gstin", "financial_year",
         "form_type", "section_invoked", "issue_date", "reply_due_date",
@@ -307,7 +309,7 @@ def sync_and_evaluate_notices(clients: list[dict[str, str]]) -> pd.DataFrame:
     }
 
     for gstin, (code, _) in client_lookup.items():
-        (BASE_DIR / f"{code}_{gstin}" / FINANCIAL_YEAR / "09_Notices_And_Replies").mkdir(parents=True, exist_ok=True)
+        (BASE_DIR / f"{code}_{gstin}" / fy / "09_Notices_And_Replies").mkdir(parents=True, exist_ok=True)
 
     if not notice_csv.exists():
         empty_df = pd.DataFrame(columns=columns)
@@ -330,7 +332,7 @@ def sync_and_evaluate_notices(clients: list[dict[str, str]]) -> pd.DataFrame:
         ref_id = row.get("notice_ref_id", "").strip()
         reply_arn = row.get("reply_arn", "").strip()
 
-        notice_dir = BASE_DIR / f"{code}_{gstin}" / FINANCIAL_YEAR / "09_Notices_And_Replies"
+        notice_dir = BASE_DIR / f"{code}_{gstin}" / fy / "09_Notices_And_Replies"
         if notice_dir.exists() and ref_id:
             safe_ref = "".join(ch for ch in ref_id if ch.isalnum())
             for pdf in notice_dir.glob("*.pdf"):
@@ -360,28 +362,30 @@ def sync_and_evaluate_notices(clients: list[dict[str, str]]) -> pd.DataFrame:
     out_df.to_csv(notice_csv, index=False)
     return out_df
 
-def send_partner_notice_sla_alerts(notices_df: pd.DataFrame, dry_run: bool = False) -> None:
-    """Emails practice partners when any open notice hits <=7d (URGENT_7D), <=2d (CRITICAL_48H), or OVERDUE."""
+
+def alert_recipients() -> list[str]:
+    """Who the SLA alerts go to: PARTNER_ALERT_EMAILS, or the Gmail sender when that is not set."""
     load_env_if_needed()
-    sender_email = os.environ.get("GMAIL_SENDER", "").strip()
-    app_password = os.environ.get("GMAIL_APP_PASSWORD", "").replace(" ", "").strip()
+    sender_email, _ = gmail_credentials()
     raw_recipients = os.environ.get("PARTNER_ALERT_EMAILS", "").strip() or sender_email
-    recipients = [e.strip() for e in raw_recipients.split(",") if "@" in e]
+    return [e.strip() for e in raw_recipients.split(",") if "@" in e]
 
-    if not dry_run and (not sender_email or not app_password or not recipients):
-        raise RuntimeError("Set GMAIL_SENDER, GMAIL_APP_PASSWORD, and optionally PARTNER_ALERT_EMAILS in .env.")
 
+def plan_notice_alerts(notices_df: pd.DataFrame, fy: str | None = None) -> list[NoticeAlert]:
+    """The open notices due within 7 days, within 2 days or overdue that the partners were not emailed about at
+    that level yet. Sends nothing."""
     if notices_df.empty:
-        return
+        return []
 
-    alert_log = report_paths.annual_report(FINANCIAL_YEAR, "sent_notice_sla_alerts_log.csv")
+    fy = fy or current_financial_year()
+    alert_log = report_paths.annual_report(fy, "sent_notice_sla_alerts_log.csv")
     sent_keys: set[str] = set()
     if alert_log.exists():
         with open(alert_log, encoding="utf-8-sig") as lf:
             for row in csv.DictReader(lf):
                 sent_keys.add(f"{row.get('notice_ref_id', '').strip().upper()}|{row.get('alert_tier', '').strip().upper()}")
 
-    to_escalate: list[tuple[str, int, pd.Series[Any]]] = []
+    alerts: list[NoticeAlert] = []
     for _, r in notices_df.iterrows():
         if str(r.get("reply_arn", "")).strip():
             continue
@@ -401,21 +405,40 @@ def send_partner_notice_sla_alerts(notices_df: pd.DataFrame, dry_run: bool = Fal
 
         ref_id = str(r["notice_ref_id"]).strip().upper()
         if f"{ref_id}|{tier}" not in sent_keys:
-            to_escalate.append((tier, days_left, r))
+            alerts.append(NoticeAlert(
+                tier=tier, days_left=days_left, ref_id=ref_id, client_code=str(r["client_code"]),
+                legal_name=str(r["legal_name"]), gstin=str(r["gstin"]), form_type=str(r["form_type"]),
+                section=str(r["section_invoked"]), reply_due=str(r["reply_due_date"]),
+                demand=float(r.get("demand_amount_rs") or 0.0), remarks=str(r["remarks"]),
+            ))
+    return alerts
 
+
+def send_partner_notice_sla_alerts(notices_df: pd.DataFrame, dry_run: bool = False, fy: str | None = None) -> int:
+    """Emails practice partners when any open notice hits <=7d (URGENT_7D), <=2d (CRITICAL_48H), or OVERDUE.
+    Returns how many notices the email was about."""
+    load_env_if_needed()
+    sender_email, app_password = gmail_credentials()
+    recipients = alert_recipients()
+
+    if not dry_run and (not sender_email or not app_password or not recipients):
+        raise RuntimeError("Set GMAIL_SENDER, GMAIL_APP_PASSWORD, and optionally PARTNER_ALERT_EMAILS in .env.")
+
+    fy = fy or current_financial_year()
+    to_escalate = plan_notice_alerts(notices_df, fy)
     if not to_escalate:
         print("[Notice SLA Alerts] No new <=7d or OVERDUE escalations to email.")
-        return
+        return 0
+    alert_log = report_paths.annual_report(fy, "sent_notice_sla_alerts_log.csv")
 
     lines: list[str] = []
-    for idx, (tier, days_left, r) in enumerate(to_escalate, start=1):
-        deadline_note = f"OVERDUE by {abs(days_left)} day(s)" if days_left < 0 else f"Due in {days_left} day(s)"
-        demand_val = float(r.get("demand_amount_rs") or 0.0)
+    for idx, alert in enumerate(to_escalate, start=1):
+        deadline_note = f"OVERDUE by {abs(alert.days_left)} day(s)" if alert.days_left < 0 else f"Due in {alert.days_left} day(s)"
         lines.append(
-            f"{idx}. [{tier}] {r['client_code']} - {r['legal_name']} ({r['gstin']})\n"
-            f"   Form: {r['form_type']} ({r['section_invoked']}) | Ref ID: {r['notice_ref_id']}\n"
-            f"   Reply Due: {r['reply_due_date']} ({deadline_note}) | Demand/Exposure: Rs. {demand_val:,.2f}\n"
-            f"   Remarks: {r['remarks'] or 'None'}"
+            f"{idx}. [{alert.tier}] {alert.client_code} - {alert.legal_name} ({alert.gstin})\n"
+            f"   Form: {alert.form_type} ({alert.section}) | Ref ID: {alert.ref_id}\n"
+            f"   Reply Due: {alert.reply_due} ({deadline_note}) | Demand/Exposure: Rs. {alert.demand:,.2f}\n"
+            f"   Remarks: {alert.remarks or 'None'}"
         )
 
     subject = f"URGENT GST SLA ALERT: {len(to_escalate)} Portal Notice(s) Approaching/Past Reply Deadline"
@@ -424,15 +447,15 @@ def send_partner_notice_sla_alerts(notices_df: pd.DataFrame, dry_run: bool = Fal
         f"The following GST portal notice(s) have crossed an SLA reply threshold (<= 7 days / <= 48 hours / OVERDUE) "
         f"and require immediate reply drafting/filing on the GST portal:\n\n"
         + "\n\n".join(lines)
-        + "\n\nOnce replied, log the reply ARN via:\n"
-        + "  python step11_filing_tracker_and_audit.py --log-notice-reply <REF_ID> <REPLY_ARN>\n\n"
+        + "\n\nOnce replied, record the reply ARN in Raw Bill Processor: Compliance > Filing Tracker & Notices > "
+        + "Notices > Record Reply.\n\n"
         + f"— {practice_name()} Automation"
     )
 
     if dry_run:
         print(f"[DRY RUN] Would email partner alert to {', '.join(recipients)} | Subject: {subject}")
         print(body)
-        return
+        return len(to_escalate)
 
     msg = EmailMessage()
     msg["Subject"] = subject
@@ -440,10 +463,11 @@ def send_partner_notice_sla_alerts(notices_df: pd.DataFrame, dry_run: bool = Fal
     msg["To"] = ", ".join(recipients)
     msg.set_content(body)
 
-    context = ssl.create_default_context()
-    with smtplib.SMTP_SSL(SMTP_HOST, SMTP_PORT, context=context) as server:
-        server.login(sender_email, app_password)
+    server = open_smtp(sender_email, app_password)
+    try:
         server.send_message(msg)
+    finally:
+        server.quit()
 
     log_exists = alert_log.exists()
     with open(alert_log, mode="a", newline="", encoding="utf-8") as lf:
@@ -453,18 +477,19 @@ def send_partner_notice_sla_alerts(notices_df: pd.DataFrame, dry_run: bool = Fal
         )
         if not log_exists:
             writer.writeheader()
-        for tier, _, r in to_escalate:
+        for alert in to_escalate:
             writer.writerow({
                 "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-                "notice_ref_id": str(r["notice_ref_id"]).strip().upper(),
-                "client_code": r["client_code"],
-                "gstin": r["gstin"],
-                "form_type": r["form_type"],
-                "alert_tier": tier,
+                "notice_ref_id": alert.ref_id,
+                "client_code": alert.client_code,
+                "gstin": alert.gstin,
+                "form_type": alert.form_type,
+                "alert_tier": alert.tier,
                 "recipients": ", ".join(recipients),
             })
 
     print(f"[SENT] Partner SLA Alert emailed to {', '.join(recipients)} for {len(to_escalate)} notice(s).")
+    return len(to_escalate)
 
 def log_portal_notice(
     gstin: str,
@@ -475,6 +500,7 @@ def log_portal_notice(
     due_date_str: str = "",
     section_invoked: str = "",
     remarks: str = "",
+    fy: str | None = None,
 ) -> None:
     if not MASTER_CSV.exists():
         raise FileNotFoundError(f"Missing {MASTER_CSV}. Ensure client_master.csv exists.")
@@ -482,8 +508,9 @@ def log_portal_notice(
     with open(MASTER_CSV, encoding="utf-8-sig") as f:
         clients = list(csv.DictReader(f))
 
-    sync_and_evaluate_notices(clients)
-    notice_csv = report_paths.annual_report(FINANCIAL_YEAR, f"gst_notices_register_{FINANCIAL_YEAR}.csv")
+    fy = fy or current_financial_year()
+    sync_and_evaluate_notices(clients, fy)
+    notice_csv = report_paths.annual_report(fy, f"gst_notices_register_{fy}.csv")
     df = pd.read_csv(notice_csv, dtype=str).fillna("")
 
     gstin_clean = gstin.strip().upper()
@@ -506,7 +533,7 @@ def log_portal_notice(
         "client_code": match_client["client_code"].strip().upper(),
         "legal_name": match_client["legal_name"].strip(),
         "gstin": gstin_clean,
-        "financial_year": FINANCIAL_YEAR,
+        "financial_year": fy,
         "form_type": form_clean,
         "section_invoked": section_invoked.strip() or ("Sec 61" if form_clean == "ASMT-10" else "Sec 73/74"),
         "issue_date": issue_dt.strftime("%Y-%m-%d"),
@@ -523,11 +550,12 @@ def log_portal_notice(
     df = df[df["notice_ref_id"].str.upper() != ref_clean]
     df = pd.concat([df, pd.DataFrame([new_row])], ignore_index=True)
     df.to_csv(notice_csv, index=False)
-    sync_and_evaluate_notices(clients)
+    sync_and_evaluate_notices(clients, fy)
     print(f"[NOTICE LOGGED] {new_row['client_code']} ({gstin_clean}) | {form_clean} | Ref: {ref_clean} | Reply Due: {due_dt}")
 
-def log_notice_reply(notice_ref_id: str, reply_arn: str, reply_date_str: str) -> None:
-    notice_csv = report_paths.annual_report(FINANCIAL_YEAR, f"gst_notices_register_{FINANCIAL_YEAR}.csv")
+def log_notice_reply(notice_ref_id: str, reply_arn: str, reply_date_str: str, fy: str | None = None) -> None:
+    fy = fy or current_financial_year()
+    notice_csv = report_paths.annual_report(fy, f"gst_notices_register_{fy}.csv")
     if not notice_csv.exists():
         raise FileNotFoundError(f"Missing {notice_csv}.")
     df = pd.read_csv(notice_csv, dtype=str).fillna("")
@@ -540,9 +568,10 @@ def log_notice_reply(notice_ref_id: str, reply_arn: str, reply_date_str: str) ->
     print(f"[NOTICE REPLY LOGGED] Ref: {notice_ref_id.strip().upper()} -> Reply ARN: {reply_arn.strip().upper()} ({reply_date_str})")
 
 def log_arn_entry(gstin: str, period: str, return_type: str, arn: str, filed_date: str) -> None:
-    reg_path = report_paths.annual_report(FINANCIAL_YEAR, f"filing_register_{FINANCIAL_YEAR}.csv")
+    fy = financial_year(period.strip())
+    reg_path = report_paths.annual_report(fy, f"filing_register_{fy}.csv")
     if not reg_path.exists():
-        raise FileNotFoundError(f"Run 'python step11_filing_tracker_and_audit.py {period}' first to initialize {reg_path.name}.")
+        raise FileNotFoundError(f"Open the filing tracker for {period} first to create {reg_path.name}.")
 
     df = pd.read_csv(reg_path, dtype=str).fillna("")
     mask = (
@@ -558,7 +587,75 @@ def log_arn_entry(gstin: str, period: str, return_type: str, arn: str, filed_dat
     df.to_csv(reg_path, index=False)
     print(f"[ARN LOGGED] {gstin} | {period} | {return_type} -> ARN: {arn.strip().upper()} (Filed: {filed_date})")
 
-def generate_annual_gstr9_audit(clients: list[dict[str, str]], reg_df: pd.DataFrame, notices_df: pd.DataFrame) -> tuple[pd.DataFrame, Path]:
+
+def _number(value: object) -> float:
+    try:
+        return float(str(value).replace(",", "").strip() or 0)
+    except ValueError:
+        return 0.0
+
+
+def clean_arn(arn: str) -> str:
+    """An acknowledgement number as stored: upper case, letters and digits only. Raises ValueError when blank."""
+    cleaned = arn.strip().upper()
+    if not cleaned or not cleaned.isalnum():
+        raise ValueError("Enter the ARN: letters and digits only, as shown on the GST portal acknowledgement.")
+    return cleaned
+
+
+def _read_clients() -> list[dict[str, str]]:
+    if not MASTER_CSV.exists():
+        raise FileNotFoundError(f"Missing {MASTER_CSV}. Ensure client_master.csv exists.")
+    with open(MASTER_CSV, encoding="utf-8-sig") as f:
+        return list(csv.DictReader(f))
+
+
+def notice_alerts(fy: str) -> list[NoticeAlert]:
+    """What emailing the partners now would report: the urgent notices not yet reported at their level."""
+    return plan_notice_alerts(sync_and_evaluate_notices(_read_clients(), fy), fy)
+
+
+def email_notice_alerts(fy: str) -> int:
+    """Email the partners about those notices. Returns how many notices the email reported."""
+    return send_partner_notice_sla_alerts(sync_and_evaluate_notices(_read_clients(), fy), fy=fy)
+
+
+def load_tracker(period: str) -> TrackerSnapshot:
+    """Bring the period's filing register and the notices register up to date and return them for display."""
+    clients = _read_clients()
+    fy = financial_year(period)
+    reg_df = sync_filing_register(clients, [period], fy)
+    notices_df = sync_and_evaluate_notices(clients, fy)
+
+    filings = [
+        FilingRow(
+            client_code=str(r["client_code"]), legal_name=str(r["legal_name"]), gstin=str(r["gstin"]), period=str(r["period"]),
+            return_type=str(r["return_type"]), due_date=str(r["due_date"]), status=str(r["filing_status"]),
+            arn=str(r["arn"]), filed_date=str(r["filed_date"]), late_fee=_number(r["late_fee_rs"]),
+        )
+        for _, r in reg_df[reg_df["period"] == period].iterrows()
+    ]
+    notices = [
+        NoticeRow(
+            ref_id=str(r["notice_ref_id"]), client_code=str(r["client_code"]), legal_name=str(r["legal_name"]),
+            gstin=str(r["gstin"]), form_type=str(r["form_type"]), reply_due=str(r["reply_due_date"]),
+            days_remaining=int(_number(r["days_remaining"])), status=str(r["sla_status"]), demand=_number(r["demand_amount_rs"]),
+            reply_arn=str(r["reply_arn"]), remarks=str(r["remarks"]),
+        )
+        for _, r in notices_df.iterrows()
+    ]
+    choices = [
+        ClientChoice(c.get("client_code", "").strip().upper(), c.get("legal_name", "").strip(), c.get("gstin", "").strip().upper())
+        for c in clients
+        if c.get("gstin", "").strip()
+    ]
+    registers = report_paths.annual_report(fy, f"filing_register_{fy}.csv").parent
+    return TrackerSnapshot(period, fy, filings, notices, choices, registers)
+
+def generate_annual_gstr9_audit(
+    clients: list[dict[str, str]], reg_df: pd.DataFrame, notices_df: pd.DataFrame, fy: str | None = None
+) -> tuple[pd.DataFrame, Path]:
+    fy = fy or current_financial_year()
     annual_rows: list[AnnualAuditRow] = []
     for c in clients:
         code = c.get("client_code", "").strip().upper()
@@ -571,7 +668,7 @@ def generate_annual_gstr9_audit(clients: list[dict[str, str]], reg_df: pd.DataFr
         tot_3b_itc = 0.0
         tot_cash_due = 0.0
 
-        for p in FY_PERIODS:
+        for p in fy_periods(fy):
             m = load_period_metrics(code, gstin, p)
             tot_books_sales += m["books_sales_tax"]
             tot_g1_filed += m["gstr1_filed_tax"]
@@ -610,7 +707,7 @@ def generate_annual_gstr9_audit(clients: list[dict[str, str]], reg_df: pd.DataFr
         })
 
     annual_df = pd.DataFrame(annual_rows)
-    xlsx_out = report_paths.annual_report(FINANCIAL_YEAR, f"GSTR9_Annual_Audit_{FINANCIAL_YEAR}.xlsx")
+    xlsx_out = report_paths.annual_report(fy, f"GSTR9_Annual_Audit_{fy}.xlsx")
     with pd.ExcelWriter(xlsx_out, engine="openpyxl") as writer:
         annual_df.to_excel(writer, sheet_name="GSTR9_9C_Annual_Rollup", index=False)
         reg_df.to_excel(writer, sheet_name="Monthly_ARN_Register", index=False)
@@ -629,9 +726,10 @@ def run_step11(
     with open(MASTER_CSV, encoding="utf-8-sig") as f:
         clients = list(csv.DictReader(f))
 
-    periods_to_sync = FY_PERIODS if run_annual else [period]
-    reg_df = sync_filing_register(clients, periods_to_sync)
-    notices_df = sync_and_evaluate_notices(clients)
+    fy = financial_year(period)
+    periods_to_sync = fy_periods(fy) if run_annual else [period]
+    reg_df = sync_filing_register(clients, periods_to_sync, fy)
+    notices_df = sync_and_evaluate_notices(clients, fy)
 
     p_view = reg_df[reg_df["period"] == period].copy()
     p_view["legal_name"] = p_view["legal_name"].str[:18]
@@ -654,17 +752,17 @@ def run_step11(
             print("All logged portal notices are closed with reply ARNs.")
 
     if send_alerts or dry_run:
-        send_partner_notice_sla_alerts(notices_df, dry_run=dry_run)
+        send_partner_notice_sla_alerts(notices_df, dry_run=dry_run, fy=fy)
 
     if run_annual:
-        annual_df, xlsx_out = generate_annual_gstr9_audit(clients, reg_df, notices_df)
-        print(f"\n=== ANNUAL GSTR-9 / 9C BOOKS-VS-FILED SUMMARY ({FINANCIAL_YEAR}) ===\n")
+        annual_df, xlsx_out = generate_annual_gstr9_audit(clients, reg_df, notices_df, fy)
+        print(f"\n=== ANNUAL GSTR-9 / 9C BOOKS-VS-FILED SUMMARY ({fy}) ===\n")
         disp = annual_df[["client_code", "legal_name", "returns_filed", "open_notices", "outward_variance_9c", "itc_variance_9c", "gstr9_readiness"]].copy()
         disp["legal_name"] = disp["legal_name"].str[:18]
         print(disp.to_string(index=False))
         print(f"\n[Saved] Annual GSTR-9/9C Audit Workbook: {xlsx_out}\n")
     else:
-        print(f"\n[Saved] Filing Register: {report_paths.annual_report(FINANCIAL_YEAR, f'filing_register_{FINANCIAL_YEAR}.csv')} | Notices Register: {report_paths.annual_report(FINANCIAL_YEAR, f'gst_notices_register_{FINANCIAL_YEAR}.csv')}\n")
+        print(f"\n[Saved] Filing Register: {report_paths.annual_report(fy, f'filing_register_{fy}.csv')} | Notices Register: {report_paths.annual_report(fy, f'gst_notices_register_{fy}.csv')}\n")
 
 def main() -> None:
     setup_logging()
