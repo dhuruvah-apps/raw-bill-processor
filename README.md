@@ -130,7 +130,9 @@ To release a new version:
 
 1. Commit your work with [Conventional Commits](https://www.conventionalcommits.org/) messages
    (`feat:` new feature, `fix:` bug fix, `refactor:`, `docs:`; `feat!:` or `BREAKING CHANGE:` for breaking
-   changes). `chore:`, `ci:`, `build:`, `style:` and `test:` commits are left out of the changelog.
+   changes). `chore:`, `ci:`, `build:`, `style:` and `test:` commits are left out of the changelog. One
+   commit message may hold several prefixed lines (`feat: ...`, `fix: ...`): each becomes its own changelog
+   entry, while lines without a prefix, such as the `- ...` bullets of a message body, are left out.
 2. Run `poetry run bump-version patch` (or `minor` / `major`). It follows semantic versioning, updates
    `pyproject.toml`, `src\gst_auto\__init__.py` and `packaging\version_info.txt` (the EXE file
    properties), and regenerates `CHANGELOG.md` with git-cliff from the commits since the last tag. The

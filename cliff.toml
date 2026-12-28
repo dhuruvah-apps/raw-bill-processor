@@ -19,7 +19,7 @@ body = """
 {% for group, commits in commits | group_by(attribute="group") %}
     ### {{ group | striptags | trim | upper_first }}
     {% for commit in commits %}
-        - {% if commit.scope %}**{{ commit.scope }}:** {% endif %}{{ commit.message | upper_first }}\
+        {% set text = commit.message | split(pat=": ") | slice(start=1) | join(sep=": ") | trim %}- {% if text is starting_with("**") %}{{ text | split(pat=":** ") | first }}:** {{ text | split(pat=":** ") | slice(start=1) | join(sep=":** ") | upper_first }}{% else %}{{ text | upper_first }}{% endif %}\
     {% endfor %}
 {% endfor %}\n
 """
@@ -39,11 +39,18 @@ footer = """
 trim = true
 
 [git]
-conventional_commits = true
-filter_unconventional = true
-split_commits = false
+# A commit message may hold several lines such as "feat: ..." and "fix: ...": split_commits makes each line an
+# entry. The conventional-commit parser must stay off for that (it would copy the first line onto every line), so
+# the parsers below match the prefixes themselves and the template removes them. Lines without a prefix, such as
+# the "- ..." bullets of a message body, are dropped by the last parser.
+conventional_commits = false
+split_commits = true
 protect_breaking_commits = false
 filter_commits = false
+commit_preprocessors = [
+  # "feat(ui): text" -> "feat: **ui:** text", so the parsers still see the prefix and the scope stays in the entry
+  { pattern = '^(\w+)\(([^)]+)\)(!?): ', replace = "${1}${3}: **${2}:** " },
+]
 tag_pattern = "v[0-9]*"
 sort_commits = "newest"
 commit_parsers = [
@@ -56,4 +63,5 @@ commit_parsers = [
   { message = "^security", group = "Security" },
   { message = "^docs", group = "Documentation" },
   { message = "^(chore|ci|build|style|test)", skip = true },
+  { message = ".*", skip = true },
 ]

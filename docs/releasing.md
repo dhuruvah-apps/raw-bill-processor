@@ -8,7 +8,9 @@ installer, EXE properties and file names follow it.
 1. Commit your work with [Conventional Commits](https://www.conventionalcommits.org/): `feat:` for a
    feature, `fix:` for a bug fix, `refactor:` and `docs:` as needed, and `feat!:` or a `BREAKING CHANGE:`
    note for breaking changes. `chore:`, `ci:`, `build:`, `style:` and `test:` commits are left out of the
-   changelog.
+   changelog. One commit message may hold several prefixed lines (`feat: ...`, `fix: ...`): each becomes its
+   own changelog entry, while lines without a prefix, such as the `- ...` bullets of a message body, are left
+   out.
 2. Bump the version:
 
     ```powershell
