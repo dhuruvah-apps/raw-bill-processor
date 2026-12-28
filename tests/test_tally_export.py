@@ -101,8 +101,3 @@ def test_export_tally_xml_removes_stale_xml_when_no_bill_is_approved(
 
     assert tally_export.export_tally_xml("11-2026") == []
     assert not output.exists()
-
-
-def test_financial_year_for_period() -> None:
-    assert tally_export.financial_year("11-2026") == "2026-27"
-    assert tally_export.financial_year("03-2027") == "2026-27"

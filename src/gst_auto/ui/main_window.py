@@ -28,12 +28,14 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from gst_auto.core import periods
 from gst_auto.core.secrets import missing_required_secrets, save_settings
 from gst_auto.core.workspace import WORKSPACE
 from gst_auto.models import Bill
-from gst_auto.pipeline import bill_edit, bill_review, exception_review, intake, master_data, tally_export
+from gst_auto.pipeline import bill_edit, bill_review, exception_review, hygiene, intake, master_data, tally_export
 from gst_auto.pipeline.bill_checks import NOTE_SEPARATOR
 from gst_auto.ui.bill_edit_dialog import BillEditDialog
+from gst_auto.ui.desktop import open_path
 from gst_auto.ui.exceptions_dialog import ExceptionsDialog
 from gst_auto.ui.formatting import (
     ROW_FIELDS,
@@ -42,6 +44,7 @@ from gst_auto.ui.formatting import (
     render_preview,
     source_file_path,
 )
+from gst_auto.ui.hygiene_dialog import HygieneDialog, reports_folder
 from gst_auto.ui.master_data_actions import generate_template, import_master_data, open_data_folder
 from gst_auto.ui.master_data_manager import ManageDialog
 from gst_auto.ui.settings_dialog import SettingsDialog
@@ -74,6 +77,7 @@ class MainWindow(QMainWindow):
 
         self.file_menu = self.menuBar().addMenu("")
         self.master_menu = self.menuBar().addMenu("")
+        self.compliance_menu = self.menuBar().addMenu("")
         self.settings_menu = self.menuBar().addMenu("")
         self.help_menu = self.menuBar().addMenu("")
         self.exit_action = self.file_menu.addAction("")
@@ -107,6 +111,11 @@ class MainWindow(QMainWindow):
         self.master_menu.addSeparator()
         self.open_data_action = self.master_menu.addAction("")
         self.open_data_action.triggered.connect(open_data_folder)
+        self.hygiene_action = self.compliance_menu.addAction("")
+        self.hygiene_action.triggered.connect(self._check_gst_errors)
+        self.compliance_menu.addSeparator()
+        self.reports_action = self.compliance_menu.addAction("")
+        self.reports_action.triggered.connect(self._open_reports_folder)
         self.settings_action = self.settings_menu.addAction("")
         self.settings_action.triggered.connect(self._open_settings)
         self.license_action = self.help_menu.addAction("")
@@ -237,6 +246,9 @@ class MainWindow(QMainWindow):
         self.template_clients_action.setText(text("template_clients", self.language))
         self.template_vendors_action.setText(text("template_vendors", self.language))
         self.open_data_action.setText(text("open_data_folder", self.language))
+        self.compliance_menu.setTitle(text("compliance_menu", self.language))
+        self.hygiene_action.setText(text("hy_action", self.language))
+        self.reports_action.setText(text("open_reports_folder", self.language))
         self.settings_menu.setTitle(text("settings_menu", self.language))
         self.help_menu.setTitle(text("help_menu", self.language))
         self.exit_action.setText(text("exit", self.language))
@@ -290,6 +302,36 @@ class MainWindow(QMainWindow):
         if dialog.retry_requested:
             self._retry_bills()
 
+    def _valid_period(self) -> str | None:
+        """The period typed in, or None (after telling the operator) when it is not MM-YYYY."""
+        period = self._period()
+        if periods.is_period(period):
+            return period
+        QMessageBox.warning(self, text("action_error_title", self.language), text("period_invalid", self.language))
+        return None
+
+    def _check_gst_errors(self) -> None:
+        period = self._valid_period()
+        if period is None:
+            return
+
+        def check() -> hygiene.HygieneReport:
+            return hygiene.run_hygiene_for_period(period, approved_only=True)
+
+        def complete(report: object) -> None:
+            self._set_busy(False)
+            self.status_bar.showMessage(text("ready", self.language))
+            HygieneDialog(cast("hygiene.HygieneReport", report), self.language, self).exec()
+
+        self._run_worker(text("hy_running", self.language), check, complete)
+
+    def _open_reports_folder(self) -> None:
+        folder = reports_folder(self._period())
+        if not open_path(folder):
+            QMessageBox.warning(
+                self, text("action_error_title", self.language), text("open_failed", self.language, path=folder)
+            )
+
     def _period(self) -> str:
         return self.period_input.text().strip() or bill_review.DEFAULT_PERIOD
 
@@ -318,6 +360,7 @@ class MainWindow(QMainWindow):
         ]:
             button.setEnabled(enabled)
         self.exceptions_button.setEnabled(not self._busy)  # held bills need no API keys
+        self.hygiene_action.setEnabled(not self._busy)  # checks local files only
 
     def _open_settings(self) -> None:
         dialog = SettingsDialog(self.language, self)

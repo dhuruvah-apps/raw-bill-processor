@@ -11,6 +11,7 @@ import pandas as pd
 
 from gst_auto.core import data_paths
 from gst_auto.core.log_config import setup_logging
+from gst_auto.core.periods import financial_year
 from gst_auto.core.workspace import CLIENTS_DIR
 
 if TYPE_CHECKING:
@@ -22,13 +23,6 @@ MASTER_CSV = data_paths.data_file("client_master.csv")
 DEFAULT_PERIOD = "11-2026"
 QUEUE_FILE = "bill_approval_queue.csv"
 QUEUE_COLUMNS = ["approval_status", "queued_at", "operator", "decided_at", "rejection_reason"]
-
-
-def financial_year(period: str) -> str:
-    month, year = (int(part) for part in period.split("-", 1))
-    if month >= 4:
-        return f"{year}-{str(year + 1)[-2:]}"
-    return f"{year - 1}-{str(year)[-2:]}"
 
 
 def queue_path(processed_dir: Path) -> Path:

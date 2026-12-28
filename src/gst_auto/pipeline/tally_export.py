@@ -9,6 +9,7 @@ import pandas as pd
 
 from gst_auto.core import data_paths
 from gst_auto.core.log_config import setup_logging
+from gst_auto.core.periods import financial_year
 from gst_auto.core.workspace import CLIENTS_DIR
 from gst_auto.pipeline.bill_review import approved_bill_hashes
 from gst_auto.pipeline.tally_xml import build_tally_xml
@@ -19,13 +20,6 @@ if TYPE_CHECKING:
 BASE_DIR = CLIENTS_DIR
 MASTER_CSV = data_paths.data_file("client_master.csv")
 DEFAULT_PERIOD = "11-2026"
-
-
-def financial_year(period: str) -> str:
-    month, year = (int(part) for part in period.split("-", 1))
-    if month >= 4:
-        return f"{year}-{str(year + 1)[-2:]}"
-    return f"{year - 1}-{str(year)[-2:]}"
 
 
 def export_tally_xml(period: str = DEFAULT_PERIOD, include_unapproved: bool = False) -> list[Path]:

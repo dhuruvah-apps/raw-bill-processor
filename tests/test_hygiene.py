@@ -280,3 +280,56 @@ def test_run_requires_master_csv(workspace: Workspace) -> None:
     workspace.bind(hygiene)
     with pytest.raises(FileNotFoundError, match=r"client_master\.csv"):
         hygiene.run_hygiene_for_period(PERIOD)
+
+
+def test_the_report_counts_what_was_found_per_client(hy: ModuleType, workspace: Workspace) -> None:
+    client = Client(workspace)
+    client.write_canonical(canon_row("S-1"), purchase_row("P-1"), canon_row("BAD", invoice_date="2026-12-15"))
+
+    report = hy.run_hygiene_for_period(PERIOD)
+
+    (result,) = report.clients
+    assert (result.code, result.sales_ok, result.purchases_ok, result.flagged, result.status) == (
+        "C999", 1, 1, 1, hygiene.NEEDS_REVIEW)
+    assert (report.checked, report.flagged, report.not_approved) == (3, 1, 0)
+    assert report.exceptions_report == consolidated(workspace)
+
+
+def approve(client: Client, *hashes: str) -> None:
+    rows = [{"record_hash": h, "approval_status": "APPROVED"} for h in hashes]
+    pd.DataFrame(rows, columns=["record_hash", "approval_status"]).to_csv(client.proc / "bill_approval_queue.csv", index=False)
+
+
+def test_an_approved_only_run_leaves_out_bills_nobody_has_approved(hy: ModuleType, workspace: Workspace) -> None:
+    client = Client(workspace)
+    client.write_canonical(canon_row("S-1"), canon_row("S-2"), canon_row("S-3"))
+    approve(client, "hash-S-1", "hash-S-2")
+
+    report = hy.run_hygiene_for_period(PERIOD, approved_only=True)
+
+    assert client.passed()["invoice_no"].tolist() == ["S-1", "S-2"]
+    (result,) = report.clients
+    assert (result.sales_ok, result.not_approved) == (2, 1)
+    assert report.exceptions_report is None
+
+
+def test_an_approved_only_run_with_nothing_approved_says_so(hy: ModuleType, workspace: Workspace) -> None:
+    client = Client(workspace)
+    client.write_canonical(canon_row("S-1"))
+
+    report = hy.run_hygiene_for_period(PERIOD, approved_only=True)
+
+    (result,) = report.clients
+    assert (result.status, result.not_approved, report.checked) == (hygiene.NONE_APPROVED, 1, 0)
+
+
+def test_a_period_in_the_next_financial_year_uses_its_own_folders(hy: ModuleType, workspace: Workspace) -> None:
+    folder = workspace.period_dir(period="04-2027", fy="2027-28") / "02_Processed"
+    folder.mkdir()
+    pd.DataFrame([canon_row("S-1", invoice_date="2027-04-05", return_period="04-2027")], columns=CANONICAL_COLUMNS).to_csv(
+        folder / "canonical_ready.csv", index=False)
+
+    report = hy.run_hygiene_for_period("04-2027")
+
+    assert report.clients[0].sales_ok == 1
+    assert (folder / "sales_hygiene_passed.csv").exists()

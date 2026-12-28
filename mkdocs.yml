@@ -42,6 +42,7 @@ nav:
       - Settings: settings.md
       - Master data: master-data.md
       - Bill processing: bill-processing.md
+      - Compliance: compliance.md
   - Developer guide:
       - Releasing: releasing.md
       - Documentation: contributing-docs.md

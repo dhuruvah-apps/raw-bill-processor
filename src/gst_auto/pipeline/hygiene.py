@@ -2,6 +2,7 @@ import calendar
 import csv
 import re
 import sys
+from dataclasses import dataclass
 from datetime import date, datetime
 from pathlib import Path
 
@@ -10,12 +11,50 @@ import pandas as pd
 from gst_auto.core import data_paths, report_paths
 from gst_auto.core.gstin import VALID_GST_RATES, VALID_STATE_CODES, verify_gstin_checksum
 from gst_auto.core.log_config import setup_logging
+from gst_auto.core.periods import financial_year
 from gst_auto.core.workspace import CLIENTS_DIR
+from gst_auto.pipeline.bill_review import approved_bill_hashes
 
 BASE_DIR = CLIENTS_DIR
 MASTER_CSV = data_paths.data_file("client_master.csv")
-FINANCIAL_YEAR = "2026-27"
 DEFAULT_PERIOD = "11-2026"
+
+# How a client's period ended up
+READY = "READY_FOR_STEP4"
+NEEDS_REVIEW = "HYGIENE_REVIEW"
+NO_DATA = "NO_DATA"
+EMPTY_FILE = "EMPTY_FILE"
+NONE_APPROVED = "NONE_APPROVED"
+
+
+@dataclass(frozen=True)
+class ClientHygiene:
+    code: str
+    name: str
+    sales_ok: int
+    purchases_ok: int
+    flagged: int
+    not_approved: int  # bills left out because the operator has not approved them yet (approved-only runs)
+    status: str
+
+
+@dataclass(frozen=True)
+class HygieneReport:
+    period: str
+    clients: list[ClientHygiene]
+    exceptions_report: Path | None  # the consolidated list of flagged bills, when there are any
+
+    @property
+    def flagged(self) -> int:
+        return sum(client.flagged for client in self.clients)
+
+    @property
+    def not_approved(self) -> int:
+        return sum(client.not_approved for client in self.clients)
+
+    @property
+    def checked(self) -> int:
+        return sum(client.sales_ok + client.purchases_ok + client.flagged for client in self.clients)
 
 def period_end_date(period: str) -> date:
     month_str, year_str = period.split("-")
@@ -89,12 +128,17 @@ def run_row_hygiene(row: pd.Series, max_inv_date: date) -> str:
 
     return "; ".join(errors)
 
-def run_hygiene_for_period(period: str = DEFAULT_PERIOD) -> None:
+def run_hygiene_for_period(period: str = DEFAULT_PERIOD, *, approved_only: bool = False) -> HygieneReport:
+    """Check every client's bills for the period and write the files the GST returns are built from.
+
+    With `approved_only`, bills the operator has not approved yet are left out (and counted), as the Tally
+    export does, so a return is never built from unreviewed bills.
+    """
     if not MASTER_CSV.exists():
         raise FileNotFoundError(f"Missing {MASTER_CSV}. Ensure client_master.csv exists.")
 
     max_inv_date = period_end_date(period)
-    summary_rows: list[dict[str, str | int]] = []
+    results: list[ClientHygiene] = []
     consolidated_exceptions: list[pd.DataFrame] = []
 
     with open(MASTER_CSV, encoding="utf-8-sig") as f:
@@ -105,7 +149,7 @@ def run_hygiene_for_period(period: str = DEFAULT_PERIOD) -> None:
         name = client.get("legal_name", "").strip()
         gstin = client.get("gstin", "").strip().upper()
 
-        period_dir = BASE_DIR / f"{code}_{gstin}" / FINANCIAL_YEAR / period
+        period_dir = BASE_DIR / f"{code}_{gstin}" / financial_year(period) / period
         proc_dir = period_dir / "02_Processed"
         exc_dir = period_dir / "03_Exceptions"
         proc_dir.mkdir(parents=True, exist_ok=True)
@@ -115,18 +159,24 @@ def run_hygiene_for_period(period: str = DEFAULT_PERIOD) -> None:
         hygiene_exc_path = exc_dir / "hygiene_exceptions.csv"
         if not canonical_csv.exists():
             hygiene_exc_path.unlink(missing_ok=True)
-            summary_rows.append({
-                "Code": code, "Client": name[:20], "Sales_OK": 0, "Purch_OK": 0, "Flagged": 0, "Status": "NO_DATA"
-            })
+            results.append(ClientHygiene(code, name, 0, 0, 0, 0, NO_DATA))
             continue
 
         df = pd.read_csv(canonical_csv, dtype={"pos_state_code": str, "hsn_sac": str, "counterparty_gstin": str})
         if df.empty:
             hygiene_exc_path.unlink(missing_ok=True)
-            summary_rows.append({
-                "Code": code, "Client": name[:20], "Sales_OK": 0, "Purch_OK": 0, "Flagged": 0, "Status": "EMPTY_FILE"
-            })
+            results.append(ClientHygiene(code, name, 0, 0, 0, 0, EMPTY_FILE))
             continue
+
+        not_approved = 0
+        if approved_only:
+            approved = df["record_hash"].isin(approved_bill_hashes(proc_dir))
+            not_approved = int((~approved).sum())
+            df = df[approved]
+            if df.empty:
+                hygiene_exc_path.unlink(missing_ok=True)
+                results.append(ClientHygiene(code, name, 0, 0, 0, not_approved, NONE_APPROVED))
+                continue
 
         for col in ["taxable_value", "cgst", "sgst", "igst", "cess", "grand_total"]:
             df[col] = pd.to_numeric(df[col] if col in df.columns else pd.Series(0, index=df.index), errors="coerce").fillna(0.0)
@@ -152,19 +202,20 @@ def run_hygiene_for_period(period: str = DEFAULT_PERIOD) -> None:
         elif hygiene_exc_path.exists():
             hygiene_exc_path.unlink()
 
-        status = "READY_FOR_STEP4" if flagged_df.empty else "HYGIENE_REVIEW"
-        summary_rows.append({
-            "Code": code,
-            "Client": name[:20],
-            "Sales_OK": len(sales_df),
-            "Purch_OK": len(purch_df),
-            "Flagged": len(flagged_df),
-            "Status": status,
-        })
+        results.append(ClientHygiene(
+            code, name, len(sales_df), len(purch_df), len(flagged_df), not_approved,
+            READY if flagged_df.empty else NEEDS_REVIEW,
+        ))
 
-    report_df = pd.DataFrame(summary_rows)
+    summary = pd.DataFrame([
+        {
+            "Code": r.code, "Client": r.name[:20], "Sales_OK": r.sales_ok, "Purch_OK": r.purchases_ok,
+            "Flagged": r.flagged, **({"Not_Approved": r.not_approved} if approved_only else {}), "Status": r.status,
+        }
+        for r in results
+    ])
     print(f"\n=== STEP 3 HYGIENE REPORT (SALES vs PURCHASE) | Period: {period} ===\n")
-    print(report_df.to_string(index=False))
+    print(summary.to_string(index=False))
 
     master_exc_path = report_paths.period_report(period, report_paths.HYGIENE, f"all_hygiene_exceptions_{period}.csv")
     if consolidated_exceptions:
@@ -173,6 +224,7 @@ def run_hygiene_for_period(period: str = DEFAULT_PERIOD) -> None:
     else:
         master_exc_path.unlink(missing_ok=True)
         print("\n[All Clear] Zero hygiene violations across all processed clients!\n")
+    return HygieneReport(period, results, master_exc_path if consolidated_exceptions else None)
 
 def main() -> None:
     setup_logging()

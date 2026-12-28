@@ -11,10 +11,11 @@ from PySide6.QtWidgets import QApplication, QDialog, QInputDialog, QLineEdit, QM
 from gst_auto.core import exceptions_util
 from gst_auto.core.secrets import missing_required_secrets
 from gst_auto.models import Bill
-from gst_auto.pipeline import bill_review, intake, master_data
+from gst_auto.pipeline import bill_review, hygiene, intake, master_data
 from gst_auto.ui import exceptions_dialog, formatting, main_window, translations
 from gst_auto.ui.bill_edit_dialog import BillEditDialog
 from gst_auto.ui.exceptions_dialog import ExceptionsDialog
+from gst_auto.ui.hygiene_dialog import HygieneDialog
 from gst_auto.ui.main_window import MainWindow
 from gst_auto.ui.master_data_manager import ManageDialog, RecordDialog
 from tests.sample_clients import DEMO_CLIENT, SECOND_CLIENT, held_row, write_held
@@ -225,6 +226,62 @@ def _cell(table: QTableWidget, row: int, column: int) -> str:
     item = table.item(row, column)
     assert item is not None
     return item.text()
+
+
+def test_compliance_menu_needs_no_api_keys_and_follows_the_language(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    app = QApplication.instance() or QApplication([])
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+
+    window = MainWindow()
+
+    assert window.compliance_menu.title() == "Compliance"
+    assert window.hygiene_action.isEnabled()  # it only reads local files
+    window.language_combo.setCurrentIndex(window.language_combo.findData("ta"))
+    assert window.compliance_menu.title() == "இணக்கம்"
+    window._set_busy(True)
+    assert not window.hygiene_action.isEnabled()
+    window.close()
+    assert app is not None
+
+
+def test_the_error_check_refuses_a_period_that_is_not_mm_yyyy(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    app = QApplication.instance() or QApplication([])
+    warnings: list[str] = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda _p, _t, message: warnings.append(message))
+    window = MainWindow()
+    window.period_input.setText("2026-11")
+
+    window._check_gst_errors()
+
+    assert warnings == ["Enter the period as MM-YYYY, for example 11-2026."]
+    assert not window._busy
+    window.close()
+    assert app is not None
+
+
+def test_the_error_check_dialog_shows_each_client_and_points_to_the_details(tmp_path: Path) -> None:
+    app = QApplication.instance() or QApplication([])
+    clients = [
+        hygiene.ClientHygiene("C1", "Demo Ltd", 4, 2, 0, 0, hygiene.READY),
+        hygiene.ClientHygiene("C2", "Other Ltd", 1, 0, 3, 2, hygiene.NEEDS_REVIEW),
+    ]
+
+    problems = HygieneDialog(hygiene.HygieneReport("11-2026", clients, tmp_path / "errors.csv"), "en")
+
+    assert [_cell(problems.table, 1, column) for column in range(6)] == [
+        "C2 - Other Ltd", "1", "0", "3", "2", "Needs review"]
+    assert "3 of 10 approved bill(s) have GST errors" in problems.summary.text()
+    assert "2 bill(s) are not checked" in problems.summary.text()
+    assert problems.errors_button.isEnabled()
+
+    clear = HygieneDialog(hygiene.HygieneReport("11-2026", clients[:1], None), "en")
+    assert clear.summary.text() == "All clear: none of the 6 approved bill(s) has a GST error."
+    assert not clear.errors_button.isEnabled()
+    nothing = HygieneDialog(hygiene.HygieneReport("11-2026", [], None), "ta")
+    assert "ஒப்புதல் பெற்ற பில்கள் இல்லை" in nothing.summary.text()
+    assert app is not None
 
 
 @pytest.fixture
