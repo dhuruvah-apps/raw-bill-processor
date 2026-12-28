@@ -109,6 +109,19 @@ Tamil, or switch languages from the GUI. The PowerShell menu remains available a
 
 Raw Bill Processor is created by **Dhuruvah Apps**.
 
+#### Code signing policy
+
+Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by
+[SignPath Foundation](https://signpath.org).
+
+- **Committers and reviewers:** members of the [dhuruvah-apps](https://github.com/dhuruvah-apps) organization.
+- **Approvers:** the organization's [owners](https://github.com/orgs/dhuruvah-apps/people?query=role%3Aowner).
+- **Privacy policy:** this program will not transfer any information to other networked systems unless
+  specifically requested by the user or the person installing or operating it. See the full
+  [privacy policy](docs/privacy.md) and the [code signing policy](docs/code-signing-policy.md).
+
+Until the SignPath certificate is in use, releases are not signed and Windows SmartScreen may warn on first run.
+
 Run `poetry run build-app` (or `.\scripts\build_gui.ps1`) on a Windows machine with Poetry and .NET SDK 8 installed. The script
 builds the program folder `dist\RawBillProcessor\`, `dist\RawBillProcessor-<version>.msi`, and a release ZIP. The
 ZIP holds just the installer (which contains the whole program folder), its SHA-256 checksum and `.env.example`,

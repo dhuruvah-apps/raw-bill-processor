@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  SignPath artifact configuration for the Raw Bill Processor installer.
+  Paste this into SignPath (project > Artifact configurations); see docs/releasing.md.
+
+  The artifact is the ZIP that GitHub Actions makes of the installer. Signing is "deep": the program inside
+  the MSI is signed first, then the MSI itself. The restrictions make SignPath refuse anything whose product
+  name, version or publisher is not what this project ships. Everything else in the installer (Python, Qt and
+  the other bundled libraries) is third-party code and is left as it came.
+-->
+<artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
+  <parameters>
+    <!-- Sent by the workflow with every request: the version from pyproject.toml, such as 1.3.0 -->
+    <parameter name="version" required="true" />
+  </parameters>
+  <zip-file>
+    <msi-file path="RawBillProcessor-${version}.msi" author="Dhuruvah Apps">
+      <pe-file path="**/RawBillProcessor.exe" product-name="Raw Bill Processor" product-version="${version}"
+               file-version="${version}" company-name="Dhuruvah Apps" original-filename="RawBillProcessor.exe">
+        <authenticode-sign />
+      </pe-file>
+      <authenticode-sign />
+    </msi-file>
+  </zip-file>
+</artifact-configuration>

@@ -26,7 +26,10 @@ def main(argv: list[str] | None = None) -> int:
     if shell is None:
         raise SystemExit("PowerShell is required to build the installer (Windows only).")
 
-    env = os.environ.copy()
+    env = {key: value for key, value in os.environ.items() if key.upper() != "PSMODULEPATH"}
+    # Started from PowerShell 7 (as in CI), the environment carries its module path, which Windows PowerShell 5.1
+    # cannot load: cmdlets such as Get-FileHash and Compress-Archive then fail. Leaving it out lets 5.1 use its own.
+    # (Compared in upper case: Windows reports environment variable names in upper case.)
     if args.self_signed:
         env["CREATE_SELF_SIGNED_CERT"] = "1"
     command = [shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(BUILD_SCRIPT)]

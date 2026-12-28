@@ -43,6 +43,8 @@ nav:
       - Master data: master-data.md
       - Bill processing: bill-processing.md
       - Compliance: compliance.md
+      - Privacy policy: privacy.md
+      - Code signing policy: code-signing-policy.md
   - Developer guide:
       - Releasing: releasing.md
       - Documentation: contributing-docs.md

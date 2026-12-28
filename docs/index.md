@@ -21,7 +21,17 @@ The desktop app works in English and Tamil.
 | Add or update clients and vendors in bulk | [Master data](master-data.md) |
 | Process, approve and export bills | [Bill processing](bill-processing.md) |
 | Cut a new release | [Releasing](releasing.md) |
+| See how releases are signed | [Code signing policy](code-signing-policy.md) |
+| See what leaves my computer | [Privacy policy](privacy.md) |
 | See what changed | [Changelog](changelog.md) |
+
+## Code signing policy
+
+Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by
+[SignPath Foundation](https://signpath.org). Who can change and approve a release is described in the
+[code signing policy](code-signing-policy.md), and what the app sends over the network in the
+[privacy policy](privacy.md): this program will not transfer any information to other networked systems unless
+specifically requested by the user or the person installing or operating it.
 
 The original techno-functional specification is available as a
 [PDF](TECHNO_FUNCTIONAL_SPEC.pdf).

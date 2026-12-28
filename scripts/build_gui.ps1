@@ -98,6 +98,8 @@ if ($SelfSignedCert) {
         throw "Code-signing certificate $($env:CODE_SIGN_CERT_THUMBPRINT) was not found or has no private key."
     }
 
+} elseif ($env:EXTERNAL_SIGNING -eq "true") {
+    Write-Host "The EXE and MSI are signed after the build, by the signing service." -ForegroundColor Yellow
 } else {
     Write-Warning "CODE_SIGN_CERT_THUMBPRINT is not set. The EXE is unsigned and may trigger SmartScreen."
 }
@@ -151,16 +153,12 @@ if ($SelfSignedCert -or $env:CODE_SIGN_CERT_THUMBPRINT) {
     Write-Host "[OK] Signed $InstallerPath" -ForegroundColor Green
 }
 
-$InstallerHash = Get-FileHash -LiteralPath $InstallerPath -Algorithm SHA256
-$ReleaseSums = Join-Path $Root "dist\SHA256SUMS.txt"
-"$($InstallerHash.Hash)  RawBillProcessor-$Version.msi" | Set-Content -LiteralPath $ReleaseSums -Encoding ASCII
-
-# The release ZIP carries the installer only (it holds the whole program). The MSI's payload is already
-# compressed, so the ZIP stores it as is: less work, same size.
 $ReleaseZip = Join-Path $Root "dist\RawBillProcessor-$Version.zip"
-Compress-Archive -LiteralPath $InstallerPath, (Join-Path $Root "dist\.env.example"), $ReleaseSums `
-    -DestinationPath $ReleaseZip -CompressionLevel NoCompression -Force
+& (Join-Path $PSScriptRoot "package_release.ps1") -Installer $InstallerPath -Version $Version `
+    -EnvExample (Join-Path $Root ".env.example") -OutDir (Join-Path $Root "dist")
+if (-not (Test-Path -LiteralPath $ReleaseZip)) {
+    throw "Packaging the release ZIP failed."
+}
 Write-Host "`n[OK] Built program folder: $AppDir" -ForegroundColor Green
 Write-Host "[OK] Built installer: $InstallerPath" -ForegroundColor Green
-Write-Host ("[OK] Release ZIP ({0} MB, installer and checksum only): {1}" -f [math]::Round((Get-Item -LiteralPath $ReleaseZip).Length / 1MB, 1), $ReleaseZip) -ForegroundColor Green
 Write-Host "Install RawBillProcessor-$Version.msi. On first launch, enter the Gemini and Gmail settings from Settings > Application Settings."

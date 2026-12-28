@@ -56,34 +56,66 @@ installer, EXE properties and file names follow it.
 
 ## Automatic release (GitHub Actions)
 
-`.github/workflows/release.yml` runs when a tag like `v1.3.0` is pushed. It has two jobs:
+`.github/workflows/release.yml` runs when a tag like `v1.3.0` is pushed. It has three jobs:
 
 1. **Build** (Windows): checks the tag against `pyproject.toml` and `CHANGELOG.md`, installs the dependencies,
-   runs ruff, mypy and the tests, builds with `poetry run build-app` (including the packaged exe's self-check,
-   which runs headless on the runner) and keeps the MSI, the ZIP and `SHA256SUMS.txt` as a build artifact.
-2. **Publish**: creates the GitHub release for the tag with those three files. The release notes are the
-   tag's section of `CHANGELOG.md`, followed by short install instructions. Re-running a failed publish
+   runs ruff, mypy and the tests, and builds with `poetry run build-app` (including the packaged exe's
+   self-check, which runs headless on the runner). It keeps the installer (the MSI) as a build artifact.
+2. **Sign** (only once SignPath is set up, see below): sends the installer to SignPath and waits for the
+   signed one. Until then this job is skipped.
+3. **Publish**: takes the signed installer (or the unsigned one while signing is not set up), makes the
+   SHA-256 checksum and the ZIP from that final file, and creates the GitHub release for the tag with the MSI,
+   the ZIP and `SHA256SUMS.txt`. The release notes are the tag's section of `CHANGELOG.md`, followed by short
+   install instructions and, for a signed release, the code signing policy line. Re-running a failed publish
    updates the existing release instead of failing.
 
-The build job cannot write to the repository; only the publish job can, and only to create the release.
+The build job cannot write to the repository; only the publish job can, and only to create the release. The
+SignPath token is only available to the sign job.
 
 **Trying the pipeline without releasing:** open Actions > release > *Run workflow*. It runs the whole build and
-keeps the files as a downloadable artifact for 14 days, but publishes nothing.
+keeps the installer as a downloadable artifact for 14 days, but does not sign or publish anything.
 
-### Code signing in the workflow
+### Code signing with SignPath Foundation
 
-Without a certificate the installer is **unsigned** and Windows SmartScreen will warn on first run. To sign,
-add these in the repository settings (Settings > Secrets and variables > Actions):
+Without signing the installer is **unsigned** and Windows SmartScreen warns on first run. The project is open
+source (Apache-2.0, public repository), so it can use [SignPath Foundation](https://signpath.org)'s free code
+signing. The workflow is ready for it; what is left is the SignPath side, which only you can do:
 
-| Name | Kind | Value |
-| --- | --- | --- |
-| `CODE_SIGN_PFX_BASE64` | Secret | The code-signing certificate as a `.pfx`, base64-encoded: `[Convert]::ToBase64String([IO.File]::ReadAllBytes("cert.pfx"))` |
-| `CODE_SIGN_PFX_PASSWORD` | Secret | The `.pfx` password |
-| `CODE_SIGN_TIMESTAMP_URL` | Variable (optional) | A timestamp server; defaults to `http://timestamp.digicert.com` |
+1. **Check the conditions** at [signpath.org/terms](https://signpath.org/terms) and apply at
+   [signpath.org/apply](https://signpath.org/apply). Among them: every team member signing or approving uses
+   multi-factor authentication; the README and download pages carry a "Code signing policy" (already added,
+   see [Code signing policy](code-signing-policy.md): check that the roles listed there are true); the project
+   must already have a release in the form to be signed; and it must be actively maintained. Components that
+   the project does not own must be open source as well: check your dependencies' licenses (PyMuPDF, for
+   example, is dual-licensed AGPL and commercial) before you apply.
+2. **Set up the SignPath project** once approved: add the *GitHub.com* trusted build system to your
+   organization and link it to the project, and install the [SignPath GitHub App](https://github.com/apps/signpath)
+   on the repository.
+3. **Artifact configuration:** paste `packaging/signpath/artifact-configuration.xml` into the project and make
+   it the default. It signs `RawBillProcessor.exe` inside the MSI and then the MSI itself, and enforces the
+   product name, version and publisher. If SignPath's editor flags an attribute or the exe's path inside the
+   MSI, fix it there and copy the result back into the file.
+4. **Signing policy:** create one for releases (for example `release-signing`) that requires a manual approval
+   by an approver, and restricts it to builds from GitHub-hosted runners of this repository.
+5. **Repository settings** (Settings > Secrets and variables > Actions):
 
-When the secret exists the workflow imports the certificate and the build signs both the exe and the MSI.
-The workflow cannot use a certificate whose key lives on a hardware token or in a cloud HSM (most EV
-certificates): that needs the signing service's own action added to the workflow.
+    | Name | Kind | Value |
+    | --- | --- | --- |
+    | `SIGNPATH_API_TOKEN` | Secret | The API token of a SignPath user allowed to submit to the signing policy |
+    | `SIGNPATH_ORGANIZATION_ID` | Variable | Your SignPath organization ID |
+    | `SIGNPATH_PROJECT_SLUG` | Variable | The SignPath project's slug |
+    | `SIGNPATH_SIGNING_POLICY_SLUG` | Variable | The signing policy's slug |
+
+Once `SIGNPATH_ORGANIZATION_ID` is set, every release tag runs the sign job. SignPath emails an approver for each
+request; the job waits up to about six hours for the approval and the release is published when it comes. If
+the request is declined or times out, the workflow fails and nothing is published: fix the cause and run the
+failed jobs again.
+
+!!! note
+    Another signing service can replace the sign job: give it the installer from the build job's artifact and
+    return a signed file under the same name. Newly issued certificates from a certificate authority normally
+    cannot be exported as a `.pfx` (their key must live on hardware or in a cloud service), so they also need
+    the provider's own signing step rather than a certificate file in the repository.
 
 ## Keeping the bundle small
 

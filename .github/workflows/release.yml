@@ -1,7 +1,8 @@
 name: release
 
-# Pushing a tag such as v1.3.0 builds the installer and publishes it as a GitHub release.
-# Run it by hand (Actions > release > Run workflow) to test the build without publishing anything.
+# Pushing a tag such as v1.3.0 builds the installer, has it code-signed by SignPath (when configured) and
+# publishes it as a GitHub release.
+# Run it by hand (Actions > release > Run workflow) to test the build without signing or publishing anything.
 on:
   push:
     tags:
@@ -27,10 +28,11 @@ jobs:
     timeout-minutes: 60
     env:
       QT_QPA_PLATFORM: offscreen # the runner has no display; the packaged exe's self-test then runs headless
-      # Only whether the signing secret exists, never its value, so steps can be conditional on it.
-      HAS_CODE_SIGNING: ${{ secrets.CODE_SIGN_PFX_BASE64 != '' }}
+      # The build then expects the installer to be signed afterwards instead of warning that it is unsigned.
+      EXTERNAL_SIGNING: ${{ github.ref_type == 'tag' && vars.SIGNPATH_ORGANIZATION_ID != '' }}
     outputs:
       version: ${{ steps.version.outputs.version }}
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@v4
 
@@ -81,22 +83,6 @@ jobs:
         with:
           dotnet-version: 8.0.x
 
-      - name: Import the code-signing certificate
-        if: env.HAS_CODE_SIGNING == 'true'
-        shell: pwsh
-        env:
-          CODE_SIGN_PFX_BASE64: ${{ secrets.CODE_SIGN_PFX_BASE64 }}
-          CODE_SIGN_PFX_PASSWORD: ${{ secrets.CODE_SIGN_PFX_PASSWORD }}
-          TIMESTAMP_URL: ${{ vars.CODE_SIGN_TIMESTAMP_URL || 'http://timestamp.digicert.com' }}
-        run: |
-          $pfx = Join-Path $env:RUNNER_TEMP "code-signing.pfx"
-          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:CODE_SIGN_PFX_BASE64))
-          $password = ConvertTo-SecureString $env:CODE_SIGN_PFX_PASSWORD -AsPlainText -Force
-          $cert = Import-PfxCertificate -FilePath $pfx -CertStoreLocation Cert:\CurrentUser\My -Password $password
-          Remove-Item -LiteralPath $pfx -Force
-          "CODE_SIGN_CERT_THUMBPRINT=$($cert.Thumbprint)" >> $env:GITHUB_ENV
-          "CODE_SIGN_TIMESTAMP_URL=$($env:TIMESTAMP_URL)" >> $env:GITHUB_ENV
-
       - name: Build the program folder, installer and ZIP
         run: poetry run build-app
 
@@ -110,21 +96,60 @@ jobs:
             "{0}  {1:N1} MB" -f $file, ((Get-Item -LiteralPath $file).Length / 1MB)
           }
 
-      - uses: actions/upload-artifact@v4
+      # Only the installer is kept: it is what gets signed, and the checksum and ZIP are made from the final
+      # (signed) file when publishing.
+      - name: Keep the installer
+        id: upload
+        uses: actions/upload-artifact@v4
         with:
-          name: RawBillProcessor-${{ steps.version.outputs.version }}
-          path: |
-            dist/RawBillProcessor-${{ steps.version.outputs.version }}.msi
-            dist/RawBillProcessor-${{ steps.version.outputs.version }}.zip
-            dist/SHA256SUMS.txt
+          name: RawBillProcessor-${{ steps.version.outputs.version }}-unsigned
+          path: dist/RawBillProcessor-${{ steps.version.outputs.version }}.msi
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
+
+  sign:
+    name: Sign the installer (SignPath)
+    needs: build
+    # Runs only for a tag, and only once SignPath is set up (see docs/releasing.md).
+    if: github.ref_type == 'tag' && vars.SIGNPATH_ORGANIZATION_ID != ''
+    runs-on: ubuntu-latest
+    # Every release needs a person to approve the signing request in SignPath, so this job may wait a while.
+    timeout-minutes: 360
+    permissions:
+      contents: read
+      actions: read # lets SignPath read this run and fetch the artifact
+    steps:
+      - name: Submit the signing request
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
+          github-artifact-id: ${{ needs.build.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 21000
+          output-artifact-directory: signed
+          parameters: |
+            version: "${{ needs.build.outputs.version }}"
+
+      - name: Keep the signed installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: RawBillProcessor-${{ needs.build.outputs.version }}-signed
+          path: signed/**/RawBillProcessor-*.msi
           if-no-files-found: error
           retention-days: 14
           compression-level: 0
 
   publish:
     name: Publish the release
-    needs: build
-    if: github.ref_type == 'tag'
+    needs: [build, sign]
+    # The sign job is skipped (not failed) while SignPath is not set up; the installer is then published unsigned.
+    if: >-
+      always() && github.ref_type == 'tag' && needs.build.result == 'success'
+      && (needs.sign.result == 'success' || needs.sign.result == 'skipped')
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -134,13 +159,37 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       TAG: ${{ github.ref_name }}
       VERSION: ${{ needs.build.outputs.version }}
+      SIGNED: ${{ needs.sign.result == 'success' }}
+      REPO_URL: ${{ github.server_url }}/${{ github.repository }}
     steps:
       - uses: actions/checkout@v4
 
       - uses: actions/download-artifact@v4
         with:
-          name: RawBillProcessor-${{ needs.build.outputs.version }}
+          name: RawBillProcessor-${{ needs.build.outputs.version }}-unsigned
           path: dist
+
+      - uses: actions/download-artifact@v4
+        if: env.SIGNED == 'true'
+        with:
+          name: RawBillProcessor-${{ needs.build.outputs.version }}-signed
+          path: signed
+
+      - name: Use the signed installer
+        if: env.SIGNED == 'true'
+        shell: pwsh
+        run: |
+          $signed = Get-ChildItem -Path signed -Recurse -Filter "RawBillProcessor-$($env:VERSION).msi" | Select-Object -First 1
+          if (-not $signed) { throw "The signed installer RawBillProcessor-$($env:VERSION).msi was not found." }
+          $unsigned = "dist/RawBillProcessor-$($env:VERSION).msi"
+          if ((Get-FileHash -LiteralPath $signed.FullName).Hash -eq (Get-FileHash -LiteralPath $unsigned).Hash) {
+            throw "The 'signed' installer is identical to the unsigned one, so it was not signed."
+          }
+          Copy-Item -LiteralPath $signed.FullName -Destination $unsigned -Force
+
+      - name: Make the checksum and the ZIP
+        shell: pwsh
+        run: ./scripts/package_release.ps1 -Installer "dist/RawBillProcessor-$($env:VERSION).msi" -Version $env:VERSION -EnvExample .env.example -OutDir dist
 
       - name: Write the release notes from the changelog
         shell: pwsh
@@ -159,6 +208,19 @@ jobs:
             "Check the download against ``SHA256SUMS.txt`` (PowerShell: ``Get-FileHash .\RawBillProcessor-$($env:VERSION).msi``).",
             "``RawBillProcessor-$($env:VERSION).zip`` holds the same installer with ``.env.example`` and the checksum."
           )
+          if ($env:SIGNED -eq 'true') {
+            $install += @(
+              "",
+              "### Code signing policy",
+              "",
+              "Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org). See the [code signing policy]($($env:REPO_URL)#code-signing-policy)."
+            )
+          } else {
+            $install += @(
+              "",
+              "This installer is not code-signed yet, so Windows SmartScreen may warn about an unrecognized app. Choose **More info**, then **Run anyway**, after checking the SHA-256 above."
+            )
+          }
           $notes = (($section -join "`n").Trim()) + "`n" + ($install -join "`n") + "`n"
           Set-Content -LiteralPath release-notes.md -Value $notes -Encoding utf8
           Get-Content -LiteralPath release-notes.md
