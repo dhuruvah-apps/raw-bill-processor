@@ -19,8 +19,17 @@ installer, EXE properties and file names follow it.
 
     This updates `pyproject.toml`, `src\gst_auto\__init__.py` and `packaging\version_info.txt` (including
     the copyright year) and regenerates `CHANGELOG.md` with git-cliff.
-3. Commit the result as `chore(release): vX.Y.Z` and tag it: `git tag vX.Y.Z`.
-4. Build:
+3. Commit the result as `chore(release): vX.Y.Z`, tag it and push both:
+
+    ```powershell
+    git tag vX.Y.Z
+    git push origin main vX.Y.Z
+    ```
+
+    Pushing the tag starts the **release** workflow, which publishes the release (see below). The tag must
+    match the version in `pyproject.toml` and the commit must contain the changelog entry for it, or the
+    workflow stops before building anything.
+4. To build on your own machine instead (to try a change, or to sign with a certificate you hold locally):
 
     ```powershell
     poetry run build-app
@@ -43,7 +52,38 @@ installer, EXE properties and file names follow it.
     the same checks on the source tree, without a build, use `poetry run selftest [report-file]`.
 
 !!! warning
-    Installed copies only upgrade to a **higher** version, so always bump before building a release.
+    Installed copies only upgrade to a **higher** version, so always bump before tagging a release.
+
+## Automatic release (GitHub Actions)
+
+`.github/workflows/release.yml` runs when a tag like `v1.3.0` is pushed. It has two jobs:
+
+1. **Build** (Windows): checks the tag against `pyproject.toml` and `CHANGELOG.md`, installs the dependencies,
+   runs ruff, mypy and the tests, builds with `poetry run build-app` (including the packaged exe's self-check,
+   which runs headless on the runner) and keeps the MSI, the ZIP and `SHA256SUMS.txt` as a build artifact.
+2. **Publish**: creates the GitHub release for the tag with those three files. The release notes are the
+   tag's section of `CHANGELOG.md`, followed by short install instructions. Re-running a failed publish
+   updates the existing release instead of failing.
+
+The build job cannot write to the repository; only the publish job can, and only to create the release.
+
+**Trying the pipeline without releasing:** open Actions > release > *Run workflow*. It runs the whole build and
+keeps the files as a downloadable artifact for 14 days, but publishes nothing.
+
+### Code signing in the workflow
+
+Without a certificate the installer is **unsigned** and Windows SmartScreen will warn on first run. To sign,
+add these in the repository settings (Settings > Secrets and variables > Actions):
+
+| Name | Kind | Value |
+| --- | --- | --- |
+| `CODE_SIGN_PFX_BASE64` | Secret | The code-signing certificate as a `.pfx`, base64-encoded: `[Convert]::ToBase64String([IO.File]::ReadAllBytes("cert.pfx"))` |
+| `CODE_SIGN_PFX_PASSWORD` | Secret | The `.pfx` password |
+| `CODE_SIGN_TIMESTAMP_URL` | Variable (optional) | A timestamp server; defaults to `http://timestamp.digicert.com` |
+
+When the secret exists the workflow imports the certificate and the build signs both the exe and the MSI.
+The workflow cannot use a certificate whose key lives on a hardware token or in a cloud HSM (most EV
+certificates): that needs the signing service's own action added to the workflow.
 
 ## Keeping the bundle small
 

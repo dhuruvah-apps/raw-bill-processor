@@ -1,0 +1,182 @@
+name: release
+
+# Pushing a tag such as v1.3.0 builds the installer and publishes it as a GitHub release.
+# Run it by hand (Actions > release > Run workflow) to test the build without publishing anything.
+on:
+  push:
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  DOTNET_NOLOGO: "true"
+  DOTNET_CLI_TELEMETRY_OPTOUT: "true"
+  PYTHONUTF8: "1"
+
+jobs:
+  build:
+    name: Build the installer
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      QT_QPA_PLATFORM: offscreen # the runner has no display; the packaged exe's self-test then runs headless
+      # Only whether the signing secret exists, never its value, so steps can be conditional on it.
+      HAS_CODE_SIGNING: ${{ secrets.CODE_SIGN_PFX_BASE64 != '' }}
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Read the version and check it against the tag
+        id: version
+        shell: pwsh
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          $match = Select-String -LiteralPath pyproject.toml -Pattern '^version\s*=\s*"(\d+\.\d+\.\d+)"' | Select-Object -First 1
+          if (-not $match) { throw "Could not read the version (x.y.z) from pyproject.toml." }
+          $version = $match.Matches[0].Groups[1].Value
+          if ($env:REF_TYPE -eq 'tag') {
+            if ($env:TAG -ne "v$version") {
+              throw "The tag $($env:TAG) does not match version $version in pyproject.toml. Run 'poetry run bump-version', commit, then tag."
+            }
+            $entry = "^## \[$([regex]::Escape($version))\]"
+            if (-not (Select-String -LiteralPath CHANGELOG.md -Pattern $entry -Quiet)) {
+              throw "CHANGELOG.md has no entry for $version. Run 'poetry run bump-version' and commit before tagging."
+            }
+          }
+          "version=$version" >> $env:GITHUB_OUTPUT
+
+      - name: Install Poetry
+        run: pipx install poetry==2.4.1
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version-file: .python-version
+          cache: poetry
+
+      - name: Install the dependencies
+        run: |
+          poetry env use python
+          poetry install --without docs --no-interaction
+
+      - name: Lint
+        run: poetry run ruff check src tests
+
+      - name: Type check
+        run: poetry run mypy src tests
+
+      - name: Test
+        run: poetry run pytest -q
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+
+      - name: Import the code-signing certificate
+        if: env.HAS_CODE_SIGNING == 'true'
+        shell: pwsh
+        env:
+          CODE_SIGN_PFX_BASE64: ${{ secrets.CODE_SIGN_PFX_BASE64 }}
+          CODE_SIGN_PFX_PASSWORD: ${{ secrets.CODE_SIGN_PFX_PASSWORD }}
+          TIMESTAMP_URL: ${{ vars.CODE_SIGN_TIMESTAMP_URL || 'http://timestamp.digicert.com' }}
+        run: |
+          $pfx = Join-Path $env:RUNNER_TEMP "code-signing.pfx"
+          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:CODE_SIGN_PFX_BASE64))
+          $password = ConvertTo-SecureString $env:CODE_SIGN_PFX_PASSWORD -AsPlainText -Force
+          $cert = Import-PfxCertificate -FilePath $pfx -CertStoreLocation Cert:\CurrentUser\My -Password $password
+          Remove-Item -LiteralPath $pfx -Force
+          "CODE_SIGN_CERT_THUMBPRINT=$($cert.Thumbprint)" >> $env:GITHUB_ENV
+          "CODE_SIGN_TIMESTAMP_URL=$($env:TIMESTAMP_URL)" >> $env:GITHUB_ENV
+
+      - name: Build the program folder, installer and ZIP
+        run: poetry run build-app
+
+      - name: Check the build outputs
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          foreach ($file in "dist/RawBillProcessor-$($env:VERSION).msi", "dist/RawBillProcessor-$($env:VERSION).zip", "dist/SHA256SUMS.txt") {
+            if (-not (Test-Path -LiteralPath $file)) { throw "The build did not produce $file." }
+            "{0}  {1:N1} MB" -f $file, ((Get-Item -LiteralPath $file).Length / 1MB)
+          }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RawBillProcessor-${{ steps.version.outputs.version }}
+          path: |
+            dist/RawBillProcessor-${{ steps.version.outputs.version }}.msi
+            dist/RawBillProcessor-${{ steps.version.outputs.version }}.zip
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
+
+  publish:
+    name: Publish the release
+    needs: build
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write # create the release and attach the files
+    env:
+      GH_REPO: ${{ github.repository }}
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ github.ref_name }}
+      VERSION: ${{ needs.build.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: RawBillProcessor-${{ needs.build.outputs.version }}
+          path: dist
+
+      - name: Write the release notes from the changelog
+        shell: pwsh
+        run: |
+          $lines = Get-Content -LiteralPath CHANGELOG.md
+          $header = $lines | Select-String -Pattern "^## \[$([regex]::Escape($env:VERSION))\]" | Select-Object -First 1
+          if (-not $header) { throw "CHANGELOG.md has no entry for $($env:VERSION)." }
+          $rest = $lines | Select-Object -Skip $header.LineNumber
+          $next = $rest | Select-String -Pattern '^(## \[|\[[^\]]+\]: )' | Select-Object -First 1
+          $section = if ($next) { $rest | Select-Object -First ($next.LineNumber - 1) } else { $rest }
+          $install = @(
+            "",
+            "### Install",
+            "",
+            "Download **RawBillProcessor-$($env:VERSION).msi** and run it. It installs for the current user and upgrades an older version in place; your data, settings and reports are kept.",
+            "Check the download against ``SHA256SUMS.txt`` (PowerShell: ``Get-FileHash .\RawBillProcessor-$($env:VERSION).msi``).",
+            "``RawBillProcessor-$($env:VERSION).zip`` holds the same installer with ``.env.example`` and the checksum."
+          )
+          $notes = (($section -join "`n").Trim()) + "`n" + ($install -join "`n") + "`n"
+          Set-Content -LiteralPath release-notes.md -Value $notes -Encoding utf8
+          Get-Content -LiteralPath release-notes.md
+
+      - name: Create or update the release
+        shell: pwsh
+        run: |
+          $assets = @(
+            "dist/RawBillProcessor-$($env:VERSION).msi",
+            "dist/RawBillProcessor-$($env:VERSION).zip",
+            "dist/SHA256SUMS.txt"
+          )
+          gh release view $env:TAG *> $null
+          if ($LASTEXITCODE -eq 0) {
+            # A re-run after a partial failure: replace the files and notes instead of failing.
+            gh release upload $env:TAG @assets --clobber
+            if ($LASTEXITCODE -eq 0) { gh release edit $env:TAG --notes-file release-notes.md }
+          } else {
+            gh release create $env:TAG @assets --title "Raw Bill Processor $($env:TAG)" --notes-file release-notes.md --verify-tag
+          }
+          if ($LASTEXITCODE -ne 0) { throw "Publishing the release failed." }

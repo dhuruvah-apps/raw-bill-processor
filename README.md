@@ -123,8 +123,10 @@ To release a new version:
    `pyproject.toml`, `src\gst_auto\__init__.py` and `packaging\version_info.txt` (the EXE file
    properties), and regenerates `CHANGELOG.md` with git-cliff from the commits since the last tag. The
    build script derives the installer and file-name versions from `pyproject.toml`.
-3. Commit the result (`chore(release): vX.Y.Z`) and tag it (`git tag vX.Y.Z`), then run the build. Installed
-   copies only upgrade to a higher version, so always bump before building a release.
+3. Commit the result (`chore(release): vX.Y.Z`), tag it (`git tag vX.Y.Z`) and push the commit and the tag
+   (`git push origin main vX.Y.Z`). The **release** workflow then tests, builds and publishes the installer as
+   a GitHub release, with the changelog entry as its notes; see [Releasing](docs/releasing.md). Installed
+   copies only upgrade to a higher version, so always bump before tagging.
 
 `CHANGELOG.md` is generated; do not edit it by hand. Preview it any time with `poetry run git-cliff`.
 
