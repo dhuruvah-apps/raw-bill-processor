@@ -7,6 +7,9 @@ from typing import TYPE_CHECKING
 
 import pandas as pd
 import pytest
+from openpyxl import load_workbook
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QColor
 from PySide6.QtWidgets import QApplication, QDialog, QInputDialog, QLineEdit, QMessageBox, QTableWidget
 
 from gst_auto.core import exceptions_util
@@ -15,22 +18,35 @@ from gst_auto.models import (
     Bill,
     ClientChoice,
     ClientHygiene,
+    ClientOverview,
     ClientUpload,
     FetchResult,
     HygieneReport,
     NewNotice,
+    PracticeOverview,
+    ReviewCounts,
     UnmatchedEmail,
     UploadStatusReport,
 )
-from gst_auto.pipeline import bill_review, filing_tracker_and_audit, hygiene, intake, intake_status, master_data, tally_export
+from gst_auto.pipeline import (
+    bill_review,
+    filing_tracker_and_audit,
+    hygiene,
+    intake,
+    intake_status,
+    master_data,
+    practice_overview,
+    tally_export,
+)
 from gst_auto.ui import exceptions_dialog, formatting, main_window, translations
 from gst_auto.ui.bill_edit_dialog import BillEditDialog
 from gst_auto.ui.exceptions_dialog import ExceptionsDialog
-from gst_auto.ui.filing_tracker_dialog import ArnDialog, FilingTrackerDialog, NoticeDialog
+from gst_auto.ui.filing_tracker_dialog import OVERDUE_COLOR, ArnDialog, FilingTrackerDialog, NoticeDialog
 from gst_auto.ui.gmail_fetch_dialog import GmailFetchResultDialog
-from gst_auto.ui.hygiene_dialog import HygieneDialog
+from gst_auto.ui.hygiene_dialog import ATTENTION, HygieneDialog
 from gst_auto.ui.main_window import MainWindow
 from gst_auto.ui.master_data_manager import ManageDialog, RecordDialog
+from gst_auto.ui.practice_overview_dialog import PracticeOverviewDialog, headers
 from gst_auto.ui.upload_status_dialog import UploadStatusDialog
 from tests.sample_clients import DEMO_CLIENT, SECOND_CLIENT, held_row, write_held
 
@@ -903,7 +919,7 @@ def test_closing_the_exceptions_screen_refreshes_the_queue_and_can_start_a_retry
         changed = True
         retry_requested = True
 
-        def __init__(self, *_: object) -> None:
+        def __init__(self, *_: object, **__: object) -> None:
             pass
 
         def exec(self) -> int:
@@ -968,4 +984,245 @@ def test_manage_dialog_lists_searches_and_edits_records(
     assert "stay on disk" in asked[0]  # clients warn that folders are kept
     assert [r["client_code"] for r in master_data.list_records(master_data.CLIENTS)] == ["C2"]
     dialog.close()
+    assert app is not None
+
+
+# ---------- practice overview ----------
+def _client_row(
+    code: str, name: str, priority: str, action: str, folder: Path, count: int = 0, *, held: int = 0,
+    upload: str = intake_status.READY, gstr1: str = "PENDING", gstr3b: str = "", notices: int = 0,
+) -> ClientOverview:
+    return ClientOverview(
+        code, name, f"GSTIN-{code}", "Monthly", upload, ReviewCounts(2, 5, 0), held, gstr1, gstr3b, notices, priority,
+        action, count, folder,
+    )
+
+
+def _overview(folder: Path) -> PracticeOverview:
+    return PracticeOverview("11-2026", "2026-27", [
+        _client_row("C200", "Second Ltd", practice_overview.URGENT, practice_overview.REPLY_NOTICE, folder, 2,
+                    gstr1="OVERDUE", notices=2),
+        _client_row("C999", "Demo Ltd", practice_overview.ATTENTION, practice_overview.FIX_EXCEPTIONS, folder, 3, held=3,
+                    upload=intake_status.NEEDS_REVIEW, gstr1="FILED_ON_TIME", gstr3b="PENDING"),
+        _client_row("C300", "Third Ltd", practice_overview.DONE, practice_overview.NOTHING, folder,
+                    gstr1="FILED_ON_TIME", gstr3b="FILED_LATE"),
+    ])
+
+
+def test_the_overview_shows_priority_next_step_and_counts_for_each_client(tmp_path: Path) -> None:
+    app = QApplication.instance() or QApplication([])
+    overview = _overview(tmp_path)
+
+    dialog = PracticeOverviewDialog(overview, "en", lambda: overview)
+
+    assert headers("en") == ["Priority", "Client", "Bills", "To review", "Approved", "Held", "GSTR-1", "GSTR-3B",
+                             "Open notices", "Next step"]
+    assert [_cell(dialog.table, 0, c) for c in range(10)] == [
+        "▲ Urgent", "C200 - Second Ltd", "Ready", "2", "5", "0", "Overdue", "-", "2", "Reply to 2 notice(s) due now"]
+    assert [_cell(dialog.table, 1, c) for c in (0, 2, 5, 6, 7, 9)] == [
+        "● Attention", "Needs review", "3", "Filed on time", "Pending", "Fix 3 held bill(s)"]
+    assert [_cell(dialog.table, 2, c) for c in (0, 7, 9)] == ["✔ Done", "Filed late", "Nothing to do"]
+    assert dialog.summary.text() == "1 urgent, 1 need attention, 0 on track, 1 done. GSTR-1 filed: 2. GSTR-3B filed: 1."
+    assert app is not None
+
+
+def test_only_the_priority_cell_is_shaded_and_the_word_carries_the_meaning(tmp_path: Path) -> None:
+    app = QApplication.instance() or QApplication([])
+    overview = _overview(tmp_path)
+
+    dialog = PracticeOverviewDialog(overview, "en", lambda: overview)
+
+    def shade(row: int, column: int) -> object:
+        item = dialog.table.item(row, column)
+        assert item is not None
+        brush = item.background()
+        return brush.color().name() if brush.style() != Qt.BrushStyle.NoBrush else None
+
+    assert shade(0, 0) == QColor(OVERDUE_COLOR).name()
+    assert shade(1, 0) == QColor(ATTENTION).name()
+    assert shade(2, 0) is None  # a finished client is not shaded
+    assert [shade(0, column) for column in range(1, 10)] == [None] * 9  # the rest of the row stays plain
+    assert app is not None
+
+
+def test_the_overview_follows_the_language_and_copes_with_no_clients(tmp_path: Path) -> None:
+    app = QApplication.instance() or QApplication([])
+    overview = _overview(tmp_path)
+
+    tamil = PracticeOverviewDialog(overview, "ta", lambda: overview)
+    empty = PracticeOverviewDialog(PracticeOverview("11-2026", "2026-27", []), "en", lambda: overview)
+
+    assert _cell(tamil.table, 0, 0) == "▲ அவசரம்"
+    assert "அவசரம்" in tamil.summary.text()
+    assert empty.table.rowCount() == 0
+    assert empty.summary.text() == "No clients found. Add clients under Master Data first."
+    assert not any(b.isEnabled() for b in (empty.export_button, empty.folder_button, empty.held_button))
+    assert app is not None
+
+
+def test_a_client_with_held_bills_can_be_opened_from_the_overview(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    app = QApplication.instance() or QApplication([])
+    told: list[str] = []
+    monkeypatch.setattr(QMessageBox, "information", lambda _p, _t, message: told.append(message))
+    overview = _overview(tmp_path)
+    dialog = PracticeOverviewDialog(overview, "en", lambda: overview)
+
+    dialog._open_held()  # nobody selected yet
+    dialog.table.selectRow(0)  # C200 has no held bills
+    dialog._open_held()
+
+    assert told == ["Select a client in the list first.", "This client has no held bills."]
+    assert dialog.exceptions_for == ""
+    dialog.table.selectRow(1)
+    dialog.table.doubleClicked.emit(dialog.table.model().index(1, 0))
+    assert dialog.exceptions_for == "C999"
+    assert dialog.result() == QDialog.DialogCode.Accepted
+    assert app is not None
+
+
+def test_the_clients_folder_is_opened_or_reported_missing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    app = QApplication.instance() or QApplication([])
+    opened: list[Path] = []
+    warned: list[str] = []
+    answer = [True]
+
+    def open_it(path: Path) -> bool:
+        opened.append(path)
+        return answer[0]
+
+    monkeypatch.setattr("gst_auto.ui.practice_overview_dialog.open_path", open_it)
+    monkeypatch.setattr(QMessageBox, "warning", lambda _p, _t, message: warned.append(message))
+    overview = _overview(tmp_path)
+    dialog = PracticeOverviewDialog(overview, "en", lambda: overview)
+    dialog.table.selectRow(1)
+
+    dialog._open_folder()
+    answer[0] = False
+    dialog._open_folder()
+
+    assert opened == [tmp_path, tmp_path]
+    assert warned == [str(tmp_path)]
+    assert app is not None
+
+
+def test_the_overview_is_saved_as_an_excel_sheet_with_the_words_on_screen(
+    workspace: Workspace, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = QApplication.instance() or QApplication([])
+    told: list[str] = []
+    warned: list[str] = []
+    monkeypatch.setattr(QMessageBox, "information", lambda _p, _t, message: told.append(message))
+    monkeypatch.setattr(QMessageBox, "warning", lambda _p, _t, message: warned.append(message))
+    overview = _overview(tmp_path)
+    dialog = PracticeOverviewDialog(overview, "en", lambda: overview)
+
+    dialog._export()
+
+    path = practice_overview.workbook_path("11-2026")
+    assert told == [f"Saved {path}"]
+    sheet = load_workbook(path).active
+    assert sheet is not None
+    rows = [list(row) for row in sheet.iter_rows(values_only=True)]
+    assert rows[0] == headers("en")
+    assert rows[1][:2] == ["▲ Urgent", "C200 - Second Ltd"]
+    assert [row[9] for row in rows[1:]] == ["Reply to 2 notice(s) due now", "Fix 3 held bill(s)", "Nothing to do"]
+
+    def locked(*_args: object) -> Path:
+        raise PermissionError("Close the sheet in Excel first.")
+
+    monkeypatch.setattr(practice_overview, "write_workbook", locked)
+    dialog._export()
+    assert warned == ["Close the sheet in Excel first."]
+    assert app is not None
+
+
+def test_refresh_shows_the_new_state_and_keeps_the_old_one_when_it_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = QApplication.instance() or QApplication([])
+    warned: list[str] = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda _p, _t, message: warned.append(message))
+    overview = _overview(tmp_path)
+    fresh = PracticeOverview("11-2026", "2026-27", overview.clients[2:])
+    dialog = PracticeOverviewDialog(overview, "en", lambda: fresh)
+
+    dialog._refresh()
+
+    assert dialog.table.rowCount() == 1
+    assert "0 urgent" in dialog.summary.text()
+
+    def failing() -> PracticeOverview:
+        raise ValueError("Missing client_master.csv")
+
+    dialog._reload_overview = failing
+    dialog._refresh()
+    assert warned == ["Missing client_master.csv"]
+    assert dialog.table.rowCount() == 1
+    assert app is not None
+
+
+def test_the_exceptions_screen_can_open_on_one_clients_bills_or_files(held: Workspace) -> None:
+    app = QApplication.instance() or QApplication([])
+    third = {**DEMO_CLIENT, "client_code": "C300", "gstin": "07AAACR5055K1Z4"}
+    write_held(held, DEMO_CLIENT, held_row("D-1"))
+    second_bill = {"client_gstin": SECOND_CLIENT["gstin"]}
+    write_held(held, SECOND_CLIENT, held_row("S-1", **second_bill), held_row("S-2", **second_bill))
+    folder = held.period_dir(third) / "03_Exceptions"
+    folder.mkdir()
+    exceptions_util.record_intake_failure(folder, "scan.pdf", "429 rate limit")
+
+    on_bills = ExceptionsDialog("11-2026", "en", "Op", can_retry=False, client_code="C200")
+    on_files = ExceptionsDialog("11-2026", "en", "Op", can_retry=False, client_code="C300")
+
+    assert on_bills.tabs.currentIndex() == 0
+    assert on_bills.bills[on_bills.bills_table.currentRow()].client_code == "C200"
+    assert on_files.tabs.currentIndex() == 1
+    assert on_files.files[on_files.files_table.currentRow()]["client_code"] == "C300"
+    assert app is not None
+
+
+def test_the_practice_overview_menu_item_works_without_api_keys_and_opens_a_clients_held_bills(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    app = QApplication.instance() or QApplication([])
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    window = MainWindow()
+
+    assert window.overview_action.isEnabled()
+    assert window.overview_action.text() == "Practice Overview..."
+    window.language_combo.setCurrentIndex(window.language_combo.findData("ta"))
+    assert window.overview_action.text() == "அலுவலக மேலோட்டம்..."
+    window._set_busy(True)
+    assert not window.overview_action.isEnabled()
+    window._set_busy(False)
+
+    overview = _overview(tmp_path)
+    started: list[str] = []
+    opened: list[str] = []
+
+    class FakeDialog:
+        exceptions_for = "C999"
+
+        def __init__(self, shown: PracticeOverview, language: str, _reload: object, _parent: object) -> None:
+            assert shown is overview
+            assert language == "ta"
+
+        def exec(self) -> int:
+            return 0
+
+    def run_now(message: str, function: Callable[[], object], callback: Callable[[object], None]) -> None:
+        started.append(message)
+        callback(function())
+
+    monkeypatch.setattr("gst_auto.ui.main_window.PracticeOverviewDialog", FakeDialog)
+    monkeypatch.setattr(window, "_open_exceptions_for", opened.append)
+    monkeypatch.setattr(practice_overview, "build_overview", lambda period: overview)
+    monkeypatch.setattr(window, "_run_worker", run_now)
+
+    window._show_practice_overview()
+
+    assert started == ["ஒவ்வொரு வாடிக்கையாளரின் நிலையையும் படிக்கிறது..."]
+    assert opened == ["C999"]  # the dialog asked for that client's held bills
+    window.close()
     assert app is not None

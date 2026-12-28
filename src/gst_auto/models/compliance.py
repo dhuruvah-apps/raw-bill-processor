@@ -139,3 +139,50 @@ class TrackerSnapshot:
     notices: list[NoticeRow]
     clients: list[ClientChoice]
     registers_folder: Path  # where the filing and notices registers are kept
+
+
+@dataclass(frozen=True)
+class ReviewCounts:
+    """Where a client's bills for a period stand in the operator's review."""
+
+    waiting: int  # read from the bills, not yet approved or rejected
+    approved: int
+    rejected: int
+
+
+@dataclass(frozen=True)
+class ClientOverview:
+    """One client's row in the practice overview: where the period stands and what to do next."""
+
+    code: str
+    name: str
+    gstin: str
+    frequency: str
+    upload: str  # PENDING_UPLOAD, IN_QUEUE, NEEDS_REVIEW, READY or FOLDER_MISSING
+    review: ReviewCounts
+    held: int  # held bills and unreadable files waiting in Exceptions
+    gstr1: str  # filing status from the register, or "" when no GSTR-1 falls due in the period
+    gstr3b: str  # the same for GSTR-3B
+    open_notices: int
+    priority: str  # URGENT, ATTENTION, ON_TRACK or DONE
+    action: str  # what to do next, as a code the screen words in plain language
+    action_count: int  # the number the wording needs: held bills, bills to review, urgent notices
+    folder: Path  # the client's folder for the period
+
+
+@dataclass(frozen=True)
+class PracticeOverview:
+    period: str
+    fy: str
+    clients: list[ClientOverview]
+
+    def count(self, priority: str) -> int:
+        return sum(client.priority == priority for client in self.clients)
+
+    @property
+    def gstr1_filed(self) -> int:
+        return sum(client.gstr1.startswith("FILED") for client in self.clients)
+
+    @property
+    def gstr3b_filed(self) -> int:
+        return sum(client.gstr3b.startswith("FILED") for client in self.clients)

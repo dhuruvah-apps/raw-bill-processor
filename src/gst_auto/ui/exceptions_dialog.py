@@ -87,7 +87,10 @@ class ExceptionsDialog(QDialog):
     """Lists the period's held bills and failed files. `changed` tells the caller the review queue may have
     new bills; `retry_requested` asks it to read the failed files again."""
 
-    def __init__(self, period: str, language: str, operator: str, can_retry: bool, parent: QWidget | None = None) -> None:
+    def __init__(
+        self, period: str, language: str, operator: str, can_retry: bool, parent: QWidget | None = None,
+        *, client_code: str = "",
+    ) -> None:
         super().__init__(parent)
         self.period = period
         self.language = language
@@ -102,14 +105,16 @@ class ExceptionsDialog(QDialog):
         layout = QVBoxLayout(self)
         self.summary = QLabel()
         layout.addWidget(self.summary)
-        tabs = QTabWidget()
-        tabs.addTab(self._bills_tab(), text("tab_held_bills", language))
-        tabs.addTab(self._files_tab(can_retry), text("tab_failed_files", language))
-        layout.addWidget(tabs, 1)
+        self.tabs = QTabWidget()
+        self.tabs.addTab(self._bills_tab(), text("tab_held_bills", language))
+        self.tabs.addTab(self._files_tab(can_retry), text("tab_failed_files", language))
+        layout.addWidget(self.tabs, 1)
         close = QPushButton(text("close", language))
         close.clicked.connect(self.accept)
         layout.addWidget(close, alignment=Qt.AlignmentFlag.AlignRight)
         self._reload()
+        if client_code:
+            self._focus_client(client_code)
 
     # ----- building the tabs -----
     def _bills_tab(self) -> QWidget:
@@ -171,6 +176,19 @@ class ExceptionsDialog(QDialog):
         if not self.bills:
             self.preview.clear()
             self.preview.setText(text("preview_prompt", self.language))
+
+    def _focus_client(self, client_code: str) -> None:
+        """Select the client's first held bill, or its first failed file when it has no held bill."""
+        for index, held in enumerate(self.bills):
+            if held.client_code == client_code:
+                self.tabs.setCurrentIndex(0)
+                self.bills_table.selectRow(index)
+                return
+        for index, failed in enumerate(self.files):
+            if failed["client_code"] == client_code:
+                self.tabs.setCurrentIndex(1)
+                self.files_table.selectRow(index)
+                return
 
     def _selected_bill(self) -> HeldBill | None:
         row = self.bills_table.currentRow()

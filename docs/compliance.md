@@ -5,7 +5,44 @@ missing, and checking the approved bills before returns are built. They use the 
 window (for example `11-2026`), and each one runs in the background so the window stays usable.
 
 A natural order for a month is: **Fetch Bills from Gmail**, **Client Upload Status**, **Process Raw Bills**,
-review and approve, then **Check Bills for GST Errors**.
+review and approve, then **Check Bills for GST Errors**. **Practice Overview** shows where every client stands
+at any point in that order.
+
+## Practice Overview
+
+Compliance > **Practice Overview...** is one table for the period with a row per client, so you can see at a
+glance who needs you. The most urgent clients are listed first.
+
+| Column | What it shows |
+| --- | --- |
+| **Priority** | **▲ Urgent**, **● Attention**, **○ On track** or **✔ Done** (only this cell is shaded; the word says the same) |
+| **Client** | Client code and name |
+| **Bills** | Where the uploads stand: nothing uploaded, waiting to be processed, needs review, ready |
+| **To review** / **Approved** | Bills waiting for your approval, and bills already approved |
+| **Held** | Held bills and unreadable files waiting in Exceptions |
+| **GSTR-1** / **GSTR-3B** | The filing status from the filing register; `-` when no return of that kind falls due in the period |
+| **Open notices** | GST notices that have no reply recorded yet |
+| **Next step** | The first thing to do for this client |
+
+The next step is the first of these that applies, and its priority goes with it:
+
+1. **Urgent**: reply to a notice that is overdue or due within a week.
+2. **Urgent**: file a return that is past its due date.
+3. **Attention**: ask the client for the bills (nothing uploaded and a return still to file).
+4. **Attention**: fix the bills held in Exceptions.
+5. **Attention**: review the bills waiting for approval.
+6. **On track**: file the returns on the GST portal.
+7. **On track**: keep an eye on a notice that is open but not urgent yet.
+8. **Done**: nothing left to do.
+
+**Double-click a client** (or choose **Open Held Bills**) to open the Exceptions screen on that client's bills.
+**Open Client Folder** opens the client's folder for the period. **Export to Excel...** saves the table, with the
+words as shown, to `reports\<period>\10_Dashboard\practice_overview_<period>.xlsx`. **Refresh** reads everything
+again, for example after you have fixed some bills.
+
+The overview only reads, with one exception: like the Filing Tracker, it brings the filing register up to date so
+that the filing statuses are current. Returns that depend on tools not in the app yet (GSTR-1 preparation, 2B
+reconciliation, 3B challans) are not part of it.
 
 ## Fetch Bills from Gmail
 

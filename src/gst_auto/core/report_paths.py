@@ -7,7 +7,7 @@ reports/
     04_GSTR1/           gstr1_consolidated_summary_<period>.csv
     06_GSTR2B/          gstr2b_consolidated_summary_<period>.csv, vendor_itc_followup_<period>.csv
     09_GSTR3B/          gstr3b_challan_summary_<period>.csv, gstr3b_approvals_log_<period>.csv
-    10_Dashboard/       practice_health_dashboard_<period>.xlsx
+    10_Dashboard/       practice_overview_<period>.xlsx
     notifications/      sent_*_log_<period>.csv (de-duplication logs of emails already sent)
   annual/<FY>/          filing_register, gst_notices_register, GSTR9 audit, notice SLA alert log
   system/               logs that are not tied to a period or FY

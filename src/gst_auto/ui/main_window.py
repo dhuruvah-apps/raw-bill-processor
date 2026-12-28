@@ -33,7 +33,15 @@ from gst_auto.core import periods
 from gst_auto.core.mail import gmail_credentials
 from gst_auto.core.secrets import missing_required_secrets, save_settings
 from gst_auto.core.workspace import WORKSPACE
-from gst_auto.models import Bill, FetchResult, HygieneReport, ReminderResult, TrackerSnapshot, UploadStatusReport
+from gst_auto.models import (
+    Bill,
+    FetchResult,
+    HygieneReport,
+    PracticeOverview,
+    ReminderResult,
+    TrackerSnapshot,
+    UploadStatusReport,
+)
 from gst_auto.notify import fetch_gmail_attachments, send_reminders
 from gst_auto.pipeline import (
     bill_edit,
@@ -44,6 +52,7 @@ from gst_auto.pipeline import (
     intake,
     intake_status,
     master_data,
+    practice_overview,
     tally_export,
 )
 from gst_auto.pipeline.bill_checks import NOTE_SEPARATOR
@@ -62,6 +71,7 @@ from gst_auto.ui.gmail_fetch_dialog import GmailFetchResultDialog
 from gst_auto.ui.hygiene_dialog import HygieneDialog, reports_folder
 from gst_auto.ui.master_data_actions import generate_template, import_master_data, open_data_folder
 from gst_auto.ui.master_data_manager import ManageDialog
+from gst_auto.ui.practice_overview_dialog import PracticeOverviewDialog
 from gst_auto.ui.settings_dialog import SettingsDialog
 from gst_auto.ui.translations import data_text, text
 from gst_auto.ui.upload_status_dialog import UploadStatusDialog
@@ -127,6 +137,9 @@ class MainWindow(QMainWindow):
         self.master_menu.addSeparator()
         self.open_data_action = self.master_menu.addAction("")
         self.open_data_action.triggered.connect(open_data_folder)
+        self.overview_action = self.compliance_menu.addAction("")
+        self.overview_action.triggered.connect(self._show_practice_overview)
+        self.compliance_menu.addSeparator()
         self.fetch_gmail_action = self.compliance_menu.addAction("")
         self.fetch_gmail_action.triggered.connect(self._fetch_from_gmail)
         self.upload_status_action = self.compliance_menu.addAction("")
@@ -270,6 +283,7 @@ class MainWindow(QMainWindow):
         self.template_vendors_action.setText(text("template_vendors", self.language))
         self.open_data_action.setText(text("open_data_folder", self.language))
         self.compliance_menu.setTitle(text("compliance_menu", self.language))
+        self.overview_action.setText(text("po_action", self.language))
         self.fetch_gmail_action.setText(text("gm_action", self.language))
         self.upload_status_action.setText(text("us_action", self.language))
         self.hygiene_action.setText(text("hy_action", self.language))
@@ -317,9 +331,14 @@ class MainWindow(QMainWindow):
         self.exceptions_button.setStyleSheet("background: #fff4ce;" if count else "")
 
     def _open_exceptions(self) -> None:
+        self._open_exceptions_for("")
+
+    def _open_exceptions_for(self, client_code: str) -> None:
+        """The Exceptions screen, with the client's first held bill selected when a client is given."""
         try:
             dialog = ExceptionsDialog(
-                self._period(), self.language, self._operator(), not self.missing_settings, self
+                self._period(), self.language, self._operator(), not self.missing_settings, self,
+                client_code=client_code,
             )
         except (OSError, ValueError) as exc:
             QMessageBox.warning(self, text("action_error_title", self.language), str(exc))
@@ -433,6 +452,24 @@ class MainWindow(QMainWindow):
 
         self._run_worker(text("ft_running", self.language), load, complete)
 
+    def _show_practice_overview(self) -> None:
+        period = self._valid_period()
+        if period is None:
+            return
+
+        def load() -> PracticeOverview:
+            return practice_overview.build_overview(period)
+
+        def complete(overview: object) -> None:
+            self._set_busy(False)
+            self.status_bar.showMessage(text("ready", self.language))
+            dialog = PracticeOverviewDialog(cast("PracticeOverview", overview), self.language, load, self)
+            dialog.exec()
+            if dialog.exceptions_for:
+                self._open_exceptions_for(dialog.exceptions_for)
+
+        self._run_worker(text("po_running", self.language), load, complete)
+
     def _check_gst_errors(self) -> None:
         period = self._valid_period()
         if period is None:
@@ -484,6 +521,7 @@ class MainWindow(QMainWindow):
             button.setEnabled(enabled)
         self.exceptions_button.setEnabled(not self._busy)  # held bills need no API keys
         self.hygiene_action.setEnabled(not self._busy)  # checks local files only
+        self.overview_action.setEnabled(not self._busy)  # local files and registers only
         self.filing_tracker_action.setEnabled(not self._busy)  # local registers; asks for Gmail itself
         self.upload_status_action.setEnabled(not self._busy)
         self.fetch_gmail_action.setEnabled(not self._busy)  # asks for the Gmail settings itself

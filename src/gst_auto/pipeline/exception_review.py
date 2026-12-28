@@ -100,6 +100,21 @@ def list_failed_files(period: str) -> list[dict[str, str]]:
     return rows
 
 
+def _row_count(path: Path) -> int:
+    if not path.exists():
+        return 0
+    try:
+        return len(pd.read_csv(path, dtype=str, keep_default_na=False))
+    except pd.errors.EmptyDataError:
+        return 0
+
+
+def count_open_for(period_dir: Path) -> int:
+    """Held bills and failed files waiting in one client's Exceptions folder."""
+    folder = period_dir / EXCEPTIONS_DIR
+    return _row_count(folder / exceptions_util.INTAKE_EXCEPTIONS) + _row_count(folder / exceptions_util.INTAKE_FAILURES)
+
+
 def count_open(period: str) -> int:
     """How many held bills and failed files are waiting for the operator."""
     return len(list_exceptions(period)) + len(list_failed_files(period))

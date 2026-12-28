@@ -2,6 +2,7 @@ import csv
 import sys
 from datetime import datetime
 from pathlib import Path
+from typing import NamedTuple
 
 import pandas as pd
 
@@ -53,6 +54,39 @@ def build_reminder_message(legal_name: str, gstin: str, period: str) -> str:
     )
 
 
+class UploadState(NamedTuple):
+    status: str
+    received: int  # files received: waiting, archived or failed
+    clean: int  # bills read without problems
+    exceptions: int  # held bills and failed files
+
+
+def upload_state(period_dir: Path) -> UploadState:
+    """Where one client's uploads for the period stand. Only reads."""
+    raw_dir = period_dir / "01_Raw_Uploads"
+    proc_dir = period_dir / "02_Processed"
+    exc_dir = period_dir / "03_Exceptions"
+
+    queued_files = count_files(raw_dir)
+    archived_files = count_files(proc_dir / "raw_archive")
+    clean_rows = count_csv_rows(proc_dir / "canonical_ready.csv")
+    exception_rows = count_csv_rows(exc_dir / "intake_exceptions.csv")
+    failed_files = sum(1 for x in exc_dir.glob("FAILED_*") if x.is_file()) if exc_dir.exists() else 0
+    total_received = queued_files + archived_files + failed_files
+
+    if not period_dir.exists():
+        status = FOLDER_MISSING
+    elif total_received == 0:
+        status = PENDING_UPLOAD
+    elif queued_files > 0:
+        status = IN_QUEUE
+    elif exception_rows > 0 or failed_files > 0:
+        status = NEEDS_REVIEW
+    else:
+        status = READY
+    return UploadState(status, total_received, clean_rows, exception_rows + failed_files)
+
+
 def scan_intake_status(period: str = DEFAULT_PERIOD) -> UploadStatusReport:
     if not MASTER_CSV.exists():
         raise FileNotFoundError(f"Missing {MASTER_CSV}. Ensure client_master.csv exists.")
@@ -71,37 +105,13 @@ def scan_intake_status(period: str = DEFAULT_PERIOD) -> UploadStatusReport:
             whatsapp = client.get("client_whatsapp", "").strip()
 
             period_dir = BASE_DIR / f"{code}_{gstin}" / financial_year(period) / period
-            raw_dir = period_dir / "01_Raw_Uploads"
-            proc_dir = period_dir / "02_Processed"
-            exc_dir = period_dir / "03_Exceptions"
-            archive_dir = proc_dir / "raw_archive"
-
-            queued_files = count_files(raw_dir)
-            archived_files = count_files(archive_dir)
-            clean_rows = count_csv_rows(proc_dir / "canonical_ready.csv")
-            exception_rows = count_csv_rows(exc_dir / "intake_exceptions.csv")
-            failed_files = sum(
-                1 for x in exc_dir.glob("FAILED_*") if x.is_file()
-            ) if exc_dir.exists() else 0
-
-            total_received = queued_files + archived_files + failed_files
-
-            if not period_dir.exists():
-                status = FOLDER_MISSING
-            elif total_received == 0:
-                status = PENDING_UPLOAD
-            elif queued_files > 0:
-                status = IN_QUEUE
-            elif exception_rows > 0 or failed_files > 0:
-                status = NEEDS_REVIEW
-            else:
-                status = READY
+            state = upload_state(period_dir)
 
             clients.append(ClientUpload(
-                code, name, gstin, freq, total_received, clean_rows, exception_rows + failed_files, status, email,
+                code, name, gstin, freq, state.received, state.clean, state.exceptions, state.status, email,
             ))
 
-            if status == PENDING_UPLOAD:
+            if state.status == PENDING_UPLOAD:
                 pending_reminders.append({
                     "client_code": code,
                     "legal_name": name,

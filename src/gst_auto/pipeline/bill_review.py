@@ -13,6 +13,7 @@ from gst_auto.core import data_paths
 from gst_auto.core.log_config import setup_logging
 from gst_auto.core.periods import financial_year
 from gst_auto.core.workspace import CLIENTS_DIR
+from gst_auto.models import ReviewCounts
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -37,6 +38,33 @@ def approved_bill_hashes(processed_dir: Path) -> set[str]:
     if "approval_status" not in df.columns or "record_hash" not in df.columns:
         return set()
     return set(df.loc[df["approval_status"] == "APPROVED", "record_hash"])
+
+
+def _hash_column(path: Path, column: str) -> list[str]:
+    if not path.exists():
+        return []
+    try:
+        frame = pd.read_csv(path, dtype=str, keep_default_na=False)
+    except pd.errors.EmptyDataError:
+        return []
+    return list(frame[column]) if column in frame.columns else []
+
+
+def review_counts(period_dir: Path) -> ReviewCounts:
+    """How many of a client's bills for the period wait for review, are approved or were rejected.
+
+    Bills that were read but are not in the approval queue yet count as waiting. This only reads: it does not
+    create or change the queue.
+    """
+    processed_dir = period_dir / "02_Processed"
+    queue = queue_path(processed_dir)
+    status = dict(zip(_hash_column(queue, "record_hash"), _hash_column(queue, "approval_status"), strict=False))
+    known = set(_hash_column(processed_dir / "canonical_ready.csv", "record_hash")) | set(status)
+    return ReviewCounts(
+        waiting=sum(status.get(record_hash, "PENDING") == "PENDING" for record_hash in known),
+        approved=sum(value == "APPROVED" for value in status.values()),
+        rejected=sum(value == "REJECTED" for value in status.values()),
+    )
 
 
 def pending_bill_rows(period: str = DEFAULT_PERIOD) -> list[dict[str, str]]:
