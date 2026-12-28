@@ -40,6 +40,7 @@ from gst_auto.models.compliance import (
     TrackerSnapshot,
     UploadStatusReport,
 )
+from gst_auto.models.gstr1 import Gstr1Doc, Gstr1Line, SeriesRange
 from gst_auto.models.mail import FetchResult, ReminderResult, ReminderTarget, UnmatchedEmail
 from gst_auto.models.master import Dataset, ImportResult
 from gst_auto.models.scoring import BillScore, ExpectedBill, FieldResult, ScoreReport
@@ -58,6 +59,8 @@ __all__ = [
     "FieldResult",
     "FilingRow",
     "Gstr1Client",
+    "Gstr1Doc",
+    "Gstr1Line",
     "Gstr1Overview",
     "HeldBill",
     "HygieneReport",
@@ -73,6 +76,7 @@ __all__ = [
     "ReminderTarget",
     "ReviewCounts",
     "ScoreReport",
+    "SeriesRange",
     "TaxSplit",
     "TrackerSnapshot",
     "UnmatchedEmail",

@@ -295,7 +295,7 @@ def test_missing_optional_columns_use_defaults(period: Period) -> None:
 
     row = period.canonical().iloc[0]
     assert row["voucher_type"] == "INV"
-    assert row["pos_state_code"] == "33"
+    assert row["pos_state_code"] == "27"  # the registered buyer's state, since none is printed
     assert row["hsn_sac"] == ""
     assert (period.archive / "sales_min.csv").exists()
 
@@ -559,6 +559,35 @@ def test_handwritten_image_fills_missing_state_hsn_and_taxes(
     assert float(row["sgst"]) == 90.0
     assert float(row["grand_total"]) == 1180.0
     assert "Technical consulting" in row["items_json"]
+
+
+def test_a_sale_to_a_registered_buyer_without_a_printed_place_of_supply_uses_the_buyers_state(
+    period: Period,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    extracted = {
+        "voucher_type": "INV",
+        "seller_gstin": CLIENT_GSTIN,
+        "buyer_gstin": VENDOR_GSTIN,  # a buyer in Maharashtra
+        "counterparty_name": "Buyer Ltd",
+        "buyer_name": "Buyer Ltd",
+        "supply_direction": "SALES",
+        "invoice_no": "S-77",
+        "invoice_date": "2026-11-07",
+        "taxable_value": 1000,
+        "grand_total": 1180,
+        "place_of_supply_printed": False,
+        "items": [{"item_description": "Technical consulting", "hsn_sac": "9983", "taxable_value": 1000, "tax_rate": 18}],
+    }
+    monkeypatch.setattr(intake, "call_gemini_with_retry", lambda **_: extracted)
+    path = period.raw / "sales_buyer.png"
+    path.write_bytes(b"fake image")
+
+    intake.process_single_file(path)
+
+    row = period.canonical().iloc[0]
+    assert (row["supply_direction"], row["pos_state_code"]) == ("SALES", "27")
+    assert (float(row["igst"]), float(row["cgst"]), float(row["sgst"])) == (180.0, 0.0, 0.0)  # inter-state: IGST
 
 
 def test_sales_order_uses_buyer_name_and_enriches_each_item(

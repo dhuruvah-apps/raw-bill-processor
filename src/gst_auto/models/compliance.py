@@ -7,6 +7,8 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from pathlib import Path
 
+    from gst_auto.models.gstr1 import SeriesRange
+
 
 @dataclass(frozen=True)
 class ClientHygiene:
@@ -213,6 +215,8 @@ class Gstr1Client:
     folder: Path  # the client's snapshot folder
     json_file: str  # the frozen JSON file name, or ""
     review_file: str  # the Excel copy for review, or ""
+    gaps: tuple[SeriesRange, ...] = ()  # document series with numbers missing from the data (Table 13)
+    earlier_dated: int = 0  # documents dated before the period; they are reported in this period
 
     @property
     def tax(self) -> float:

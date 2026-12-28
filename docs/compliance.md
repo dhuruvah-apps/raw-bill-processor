@@ -116,22 +116,55 @@ built from, so a later change is noticed. Earlier versions are kept. **Freeze Al
 changed since freezing; freeze those one at a time on purpose.
 
 **Confirmation.** This tool cannot include **exports, SEZ supplies, nil-rated or exempt supplies, reverse charge,
-advances received or amendments of earlier returns**. Before anything is frozen you tick a box confirming that none of
-them apply to the clients being frozen, and the confirmation is stored with the snapshot. If any apply, prepare that
+advances received, amendments of earlier returns, supplies through an e-commerce operator (Table 14) or supplies on
+which the e-commerce operator pays the tax (Table 15)**. Before anything is frozen you tick a box confirming that none
+of them apply to the clients being frozen, and the confirmation is stored with the snapshot. If any apply, prepare that
 client's GSTR-1 another way. The screen also lists, per client, the bills that are not approved yet: they are left out.
+
+**Bills dated before the period.** A bill dated in an earlier month of the same financial year is reported in the
+current period, and the confirmation says how many there are. From the **November** period on, a bill dated in an
+earlier financial year can no longer be reported: the client is Blocked and the bill is named.
+
+**Missing document numbers (Table 13).** Table 13 lists each series of invoice, credit note and debit note numbers
+from the first to the last. If a series has numbers that are not in the approved bills (INV-001 to INV-010 with
+INV-004 and INV-007 missing), freezing asks whether they were cancelled. Choosing **Yes** reports them as cancelled
+(total issued 10, cancelled 2, net 8) and stores your answer; choosing **No** leaves that client unfrozen, so you can
+add the missing bills first. Missing numbers are never treated as cancelled without your answer.
+
+**What makes a client Blocked.** The sales bills are checked against the rules of the return. A client is blocked,
+naming the bills, when:
+
+- an invoice, credit note or debit note number is longer than 16 characters or has anything but letters, digits, `/`
+  and `-` (this applies to every document, because Table 13 lists them all);
+- the tax on a bill with no line items is not one GST rate (a bill with several rates needs its line items), judged by
+  the rate being within 0.10 points of a GST rate on bills above Rs 500 and within Rs 1 of the tax that rate gives;
+- line items do not add up to the bill's taxable value or tax within Rs 1, or a line has no GST rate;
+- CGST and SGST on an intra-state bill differ by more than Rs 0.02;
+- a bill has no tax at all (nil-rated and exempt supplies belong in Table 8, which this tool does not build);
+- there is no valid date, or the HSN/SAC code is not 4, 6 or 8 digits.
+
+**What goes in the file.** Each GST rate of a bill is its own item, numbered as the portal expects (rate x 100 + 1,
+for example 1801 for 18%). Table 12 is reported in two parts, **hsn_b2b** for sales to registered buyers and
+**hsn_b2c** for the rest, with a row for each HSN code, unit and rate; credit notes are subtracted in the same row and
+debit notes added. Quantity and unit come from the bill's line items; services (HSN starting 99) are reported with
+unit NA and quantity 0, and where a goods line shows no quantity or no known unit, quantity 1 and unit OTH are filled
+in (the Executive Summary sheet of the review workbook counts how many lines were filled in).
 
 **Nil return.** For a client with no approved sales, **Create Nil Return...** freezes an empty GSTR-1 after a
 confirmation. A nil return tells the GST department that the client made no sales, so use it only when that is true; if
-the client has simply not sent the bills, ask for them instead. It is never created automatically.
+the client has simply not sent the bills, ask for them instead. A client whose sales were all nil-rated or exempt did
+make sales, so a nil return would be wrong; those belong in Table 8, which this tool does not build. It is never
+created automatically.
 
 **After freezing**, check the JSON file, upload it on the GST portal, and record the ARN in the **Filing Tracker**. A
 frozen snapshot makes the Filing Tracker show GSTR-1 as **Ready to file** and the Practice Overview as ready to file.
 **Open Review Workbook** opens the Excel copy; **Open Snapshot Folder** opens the client's `04_GSTR1_Snapshot` folder.
 
-!!! warning "Check the file on the portal first"
-    The HSN table (Table 12) in the file is still in the older single-table format, and the documents table
-    (Table 13) is not complete. The GST portal now expects Table 12 split into B2B and B2C. Until that is updated,
-    check each file on the portal before filing.
+!!! warning "Check the file in the GST offline tool first"
+    The file follows the structure of the GST offline utility's JSON (version GST3.2.5). A sample built by this tool
+    imported into the offline tool without errors, but it has not been tested against the portal, and a real client's
+    data can differ from the sample. Import each file into the GST offline tool and check it there before filing.
+    Quarterly filers, and the supplies listed under Confirmation, are not covered.
 
 ## Filing Tracker & Notices
 

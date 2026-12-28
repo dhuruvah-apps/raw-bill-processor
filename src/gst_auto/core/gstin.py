@@ -12,7 +12,7 @@ VALID_STATE_CODES = {
     "21", "22", "23", "24", "25", "26", "27", "28", "29", "30",
     "31", "32", "33", "34", "35", "36", "37", "38", "97", "99",
 }
-VALID_GST_RATES = [0.0, 0.25, 3.0, 5.0, 12.0, 18.0, 28.0, 40.0]
+VALID_GST_RATES = [0.0, 0.1, 0.25, 1.0, 1.5, 3.0, 5.0, 6.0, 7.5, 12.0, 18.0, 28.0, 40.0]
 
 # Characters that OCR and handwriting commonly confuse with each other.
 LOOK_ALIKES = {

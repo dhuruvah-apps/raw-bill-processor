@@ -27,6 +27,7 @@ from gst_auto.models import (
     NewNotice,
     PracticeOverview,
     ReviewCounts,
+    SeriesRange,
     UnmatchedEmail,
     UploadStatusReport,
 )
@@ -1237,10 +1238,11 @@ def _g1_client(
     code: str, name: str, status: str, folder: Path, *, frequency: str = "Monthly", problem: str = "", bills: int = 2,
     taxable: float = 2000.0, igst: float = 360.0, held: int = 0, flagged: int = 0, waiting: int = 1,
     nil_return: bool = False, version: int = 0, frozen_at: str = "", json_file: str = "", review_file: str = "",
+    gaps: tuple[SeriesRange, ...] = (),
 ) -> Gstr1Client:
     return Gstr1Client(
         code, name, f"GSTIN-{code}", frequency, status, problem, bills, taxable, igst, 0.0, 0.0, 0.0, held, flagged, waiting,
-        nil_return, version, frozen_at, folder, json_file, review_file,
+        nil_return, version, frozen_at, folder, json_file, review_file, gaps,
     )
 
 
@@ -1262,15 +1264,15 @@ class _G1Backend:
 
     def __init__(self, overview: Gstr1Overview) -> None:
         self.overview = overview
-        self.calls: list[tuple[list[str], list[str]]] = []
+        self.calls: list[tuple[list[str], list[str], list[str]]] = []
         self.refreshed = 0
 
     def refresh(self) -> Gstr1Overview:
         self.refreshed += 1
         return self.overview
 
-    def prepare(self, freeze: list[str], nil: list[str]) -> Gstr1Overview:
-        self.calls.append((freeze, nil))
+    def prepare(self, freeze: list[str], nil: list[str], gaps: list[str]) -> Gstr1Overview:
+        self.calls.append((freeze, nil, gaps))
         frozen = {*freeze, *nil}
         self.overview = replace(self.overview, clients=[
             replace(c, status=gstr1_builder.FROZEN, version=c.version + 1) if c.code in frozen else c
@@ -1319,7 +1321,7 @@ def test_the_gstr1_screen_shows_each_clients_state_and_what_to_do(tmp_path: Path
         "Quarterly filer", "A quarterly return covers three months: prepare it another way"]
     assert [_cell(dialog.table, 5, c) for c in (1, 2)] == ["Frozen", "v2 (2026-12-28 10:30) - nil"]
     assert dialog.summary.text() == "1 ready to freeze, 1 frozen, 1 changed since frozen, 1 blocked, 1 without approved sales."
-    assert "Table 12" in dialog.notice.text() and "not included" in dialog.notice.text()
+    assert "offline tool" in dialog.notice.text() and "not included" in dialog.notice.text()
     assert app is not None
 
 
@@ -1364,6 +1366,7 @@ def test_nothing_is_frozen_until_the_box_is_ticked_and_ok_pressed(tmp_path: Path
     assert told == []
     assert "Freeze GSTR-1 for 11-2026" in asked[0] and "Ready Ltd" in asked[0]
     assert "no exports, SEZ supplies, nil-rated or exempt supplies, reverse charge, advances received" in asked[0]
+    assert "e-commerce operator" in asked[0]
     assert app is not None
 
 
@@ -1377,9 +1380,43 @@ def test_a_confirmed_freeze_is_run_and_reported(tmp_path: Path, monkeypatch: pyt
     _confirm_with(monkeypatch, tick=True, button=QMessageBox.StandardButton.Ok)
     dialog._freeze_selected()
 
-    assert backend.calls == [(["C2"], [])]
+    assert backend.calls == [(["C2"], [], [])]
     assert told == ["Frozen GSTR-1 for 1 client(s). Check each JSON file, then upload it on the GST portal."]
     assert _cell(dialog.table, 1, 1) == "Frozen" and _cell(dialog.table, 1, 2).startswith("v2")
+    assert app is not None
+
+
+def test_missing_document_numbers_are_confirmed_as_cancelled_or_the_client_is_left_out(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = QApplication.instance() or QApplication([])
+    monkeypatch.setattr(QMessageBox, "information", lambda *_args: QMessageBox.StandardButton.Ok)
+    gap = SeriesRange(1, "INV-", "INV-001", "INV-005", 3, ("INV-002", "INV-004"))
+    ready = _g1_client("C4", "Ready Ltd", gstr1_builder.READY, tmp_path, gaps=(gap,))
+    backend = _G1Backend(Gstr1Overview("11-2026", "2026-27", [ready]))
+    dialog = Gstr1Dialog(backend.overview, "en", backend.refresh, backend.prepare)
+    asked: list[str] = []
+    answer = [QMessageBox.StandardButton.No]
+
+    def question(_p: object, _t: str, message: str, *_rest: object) -> QMessageBox.StandardButton:
+        asked.append(message)
+        return answer[0]
+
+    monkeypatch.setattr(QMessageBox, "question", question)
+    dialog.table.selectRow(0)
+
+    assert _cell(dialog.table, 0, 9) == "Freeze it; confirm that 2 missing document number(s) were cancelled"
+    _confirm_with(monkeypatch, tick=True, button=QMessageBox.StandardButton.Ok)
+    dialog._freeze_selected()  # the missing numbers are not confirmed
+    dialog.overview = Gstr1Overview("11-2026", "2026-27", [ready])  # as it was before the first attempt
+    dialog._fill()
+    dialog.table.selectRow(0)
+    answer[0] = QMessageBox.StandardButton.Yes
+    dialog._freeze_selected()
+
+    assert "Ready Ltd: INV-001 to INV-005: 3 found, 2 missing (INV-002, INV-004)" in asked[0]
+    assert "choose No and add the missing bills first" in asked[0]
+    assert backend.calls == [(["C4"], [], []), (["C4"], [], ["C4"])]
     assert app is not None
 
 
@@ -1397,7 +1434,7 @@ def test_freeze_all_ready_leaves_out_changed_clients_and_those_that_cannot_be_fr
     dialog._freeze_ready()
 
     assert told[0] == "Only a client that is ready or has changed can be frozen."
-    assert backend.calls == [(["C4"], [])]  # only Ready Ltd; Changed Ltd is a deliberate, separate step
+    assert backend.calls == [(["C4"], [], [])]  # only Ready Ltd; Changed Ltd is a deliberate, separate step
     assert not dialog.freeze_ready_button.isEnabled()  # nothing is ready any more
     assert app is not None
 
@@ -1429,7 +1466,7 @@ def test_a_nil_return_needs_a_client_with_no_sales_and_a_yes(tmp_path: Path, mon
     answer[0] = QMessageBox.StandardButton.Yes
     dialog._create_nil()
 
-    assert backend.calls == [([], ["C3"])]
+    assert backend.calls == [([], ["C3"], [])]
     assert _cell(dialog.table, 2, 1) == "Frozen"
     assert app is not None
 
@@ -1501,23 +1538,23 @@ def test_the_gstr1_menu_item_works_without_api_keys_and_passes_the_operators_cho
     window._set_busy(False)
 
     overview = _g1_overview(tmp_path)
-    calls: list[tuple[str, list[str], list[str], str, bool]] = []
+    calls: list[tuple[str, list[str], list[str], list[str], str, bool]] = []
     seen: list[str] = []
 
     def backend(
-        period: str, *, freeze_codes: Sequence[str] = (), nil_codes: Sequence[str] = (), operator: str = "",
-        confirmed: bool = False,
+        period: str, *, freeze_codes: Sequence[str] = (), nil_codes: Sequence[str] = (), gaps_confirmed: Sequence[str] = (),
+        operator: str = "", confirmed: bool = False,
     ) -> Gstr1Overview:
-        calls.append((period, list(freeze_codes), list(nil_codes), operator, confirmed))
+        calls.append((period, list(freeze_codes), list(nil_codes), list(gaps_confirmed), operator, confirmed))
         return overview
 
     class FakeDialog:
         def __init__(self, shown: Gstr1Overview, language: str, refresh: Callable[[], Gstr1Overview],
-                     prepare: Callable[[list[str], list[str]], Gstr1Overview], _parent: object) -> None:
+                     prepare: Callable[[list[str], list[str], list[str]], Gstr1Overview], _parent: object) -> None:
             assert shown is overview and language == "ta"
             refresh()
-            prepare(["C4"], [])
-            prepare([], ["C3"])
+            prepare(["C4"], [], ["C4"])
+            prepare([], ["C3"], [])
 
         def exec(self) -> int:
             return 0
@@ -1536,10 +1573,10 @@ def test_the_gstr1_menu_item_works_without_api_keys_and_passes_the_operators_cho
     period = window._period()
     assert seen == ["அங்கீகரிக்கப்பட்ட பில்களில் GST பிழைகளைச் சரிபார்க்கிறது..."]
     assert calls == [
-        (period, [], [], "", False),  # opening the screen checks the bills and changes nothing
-        (period, [], [], "", False),  # Check Bills & Refresh does the same
-        (period, ["C4"], [], "Asha", True),
-        (period, [], ["C3"], "Asha", True),
+        (period, [], [], [], "", False),  # opening the screen checks the bills and changes nothing
+        (period, [], [], [], "", False),  # Check Bills & Refresh does the same
+        (period, ["C4"], [], ["C4"], "Asha", True),
+        (period, [], ["C3"], [], "Asha", True),
     ]
     window.close()
     assert app is not None

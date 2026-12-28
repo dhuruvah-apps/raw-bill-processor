@@ -46,7 +46,7 @@ Every extracted bill is checked before it reaches the operator. There are two ou
 | GSTIN check character is wrong | **Review note** `[GSTIN]` |
 | Invoice date is outside the return period | **Review note** `[DATE]` |
 | Line items do not add up to the taxable value | **Review note** `[TOTALS]` |
-| A line item's GST rate is not a standard rate (0, 0.25, 3, 5, 12, 18, 28, 40%) | **Review note** `[RATE]` |
+| A line item's GST rate is not a standard rate (0, 0.1, 0.25, 1, 1.5, 3, 5, 6, 7.5, 12, 18, 28, 40%) | **Review note** `[RATE]` |
 | A GSTIN on the bill is almost, or has the same PAN as, the client's | **Review note** `[CLIENT]` |
 
 **GSTIN auto-fix.** OCR often confuses look-alike characters (`O`/`0`, `I`/`1`, `B`/`8`, `S`/`5`, `Z`/`2`,
@@ -89,7 +89,9 @@ listed, when:
 - the total is not the taxable value plus CGST, SGST, IGST and cess (within Rs 1.50 for rounding);
 - the tax split does not suit the place of supply: within the supplier's state (the client's state for
   sales) the tax must be CGST + SGST, equal to each other, and never IGST; for another state it must be IGST
-  only;
+  only. When a sale does not print its place of supply, it is taken as the registered buyer's state (from the buyer's
+  GSTIN); for a sale to an unregistered buyer, and for purchases, it is the client's state. Check it for services
+  linked to immovable property, where the place of supply is where the property is;
 - the taxable value or total is zero, a figure is negative or not a number, the state code is not a real
   one, or an HSN/SAC is not 4, 6 or 8 digits.
 

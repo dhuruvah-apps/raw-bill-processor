@@ -21,7 +21,7 @@ from watchdog.events import FileSystemEvent, FileSystemEventHandler
 from watchdog.observers import Observer
 
 from gst_auto.core.exceptions_util import clear_intake_failure, record_intake_failure, resolve_intake_exceptions
-from gst_auto.core.gstin import repair_gstin
+from gst_auto.core.gstin import VALID_STATE_CODES, repair_gstin
 from gst_auto.core.log_config import setup_logging
 from gst_auto.core.workspace import CLIENTS_DIR
 from gst_auto.models import Bill
@@ -515,7 +515,10 @@ def enrich_bill_row(row: pd.Series[Any], client_gstin: str) -> pd.Series[Any]:
     counterparty_gstin = _clean_text(row.get("counterparty_gstin")).upper()
     pos_state = _clean_text(row.get("pos_state_code"))
     if not _is_true(row.get("place_of_supply_printed")):
-        pos_state = client_state
+        # Not printed: the recipient's location. For a sale to a registered buyer that is the buyer's state; for a
+        # purchase, or a sale to an unregistered buyer, it is the client's own state.
+        buyer_state = gstin_state_code(counterparty_gstin) if _clean_text(row.get("supply_direction")) == "SALES" else ""
+        pos_state = buyer_state if buyer_state in VALID_STATE_CODES else client_state
     elif not pos_state:
         pos_state = gstin_state_code(counterparty_gstin) or client_state
     elif pos_state.isdigit():

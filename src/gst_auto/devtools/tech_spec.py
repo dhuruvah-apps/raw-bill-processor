@@ -295,16 +295,16 @@ HTML_CONTENT = """
 <ul>
   <li><b>Official GSTN JSON Table Routing:</b>
     <ul>
-      <li><code>b2b</code>: Registered invoices (<code>voucher_type == INV</code> with valid <code>counterparty_gstin</code>).</li>
-      <li><code>b2cl</code>: Unregistered Inter-State invoices (<code>pos != client_state</code>) with <code>grand_total &gt; Rs. 1,00,000</code>.</li>
+      <li><code>b2b</code>: Registered invoices (<code>voucher_type == INV</code> with valid <code>counterparty_gstin</code>), one item per GST rate.</li>
+      <li><code>b2cl</code>: Unregistered Inter-State invoices (<code>pos != client_state</code>) with <code>grand_total &gt; Rs. 1,00,000</code> (IGST and cess only).</li>
       <li><code>b2cs</code>: All remaining unregistered invoices net of small B2C credit/debit notes, aggregated by <code>(sply_ty, pos, rt)</code>.</li>
       <li><code>cdnr</code> / <code>cdnur</code>: Registered vs. large unregistered Credit/Debit notes (<code>ntty = C</code> or <code>D</code>).</li>
-      <li><code>hsn</code> &amp; <code>doc_issue</code>: Table 12 HSN summary (net of Credit Notes) and Table 13 serial min/max counts.</li>
+      <li><code>hsn</code> &amp; <code>doc_issue</code>: Table 12 HSN summary in two parts, <code>hsn_b2b</code> and <code>hsn_b2c</code>, one row per (HSN, unit, rate) net of Credit Notes; Table 13 serial first/last counts per series, with missing numbers reported as cancelled only after the operator confirms.</li>
     </ul>
   </li>
   <li><b>Nil Return Automation:</b> Generates a valid empty-array GSTR-1 JSON (<code>GSTR1_{GSTIN}_{MMYYYY}_NIL_v1.json</code>) only when the operator asks for it for a client with no approved sales, after a confirmation (Compliance &gt; Prepare GSTR-1).</li>
   <li><b>Cryptographic Snapshot Freeze &amp; Drift Guard:</b> Stores SHA-256 hashes of both <code>sales_hygiene_passed.csv</code> and output JSON in <code>snapshot_manifest.json</code>, with the operator and the confirmation that no unsupported supplies apply. Post-freeze source edits show the client as <i>Changed since frozen</i>, and freezing again mints <code>v2</code> cleanly.</li>
-  <li><b>Not covered:</b> exports, SEZ supplies, nil-rated or exempt supplies (Table 8), reverse charge, advances and amendments; quarterly filers (one return for three months). The HSN table is still the older single table.</li>
+  <li><b>Not covered:</b> exports, SEZ supplies, nil-rated or exempt supplies (Table 8), reverse charge, advances and amendments; quarterly filers (one return for three months, including the invoices already furnished through the IFF).</li>
 </ul>
 
 <h3>3.4 GSTR-2B Reconciliation &amp; IMS Action Matrix (<code>2b_reconciler.py</code>)</h3>

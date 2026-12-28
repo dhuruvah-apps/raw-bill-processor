@@ -485,8 +485,10 @@ class MainWindow(QMainWindow):
         def refresh() -> Gstr1Overview:
             return gstr1_builder.prepare_gstr1(period)
 
-        def prepare(freeze: list[str], nil: list[str]) -> Gstr1Overview:
-            return gstr1_builder.prepare_gstr1(period, freeze_codes=freeze, nil_codes=nil, operator=operator, confirmed=True)
+        def prepare(freeze: list[str], nil: list[str], gaps: list[str]) -> Gstr1Overview:
+            return gstr1_builder.prepare_gstr1(
+                period, freeze_codes=freeze, nil_codes=nil, gaps_confirmed=gaps, operator=operator, confirmed=True,
+            )
 
         def complete(overview: object) -> None:
             self._set_busy(False)

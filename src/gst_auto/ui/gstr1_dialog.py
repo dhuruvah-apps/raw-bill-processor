@@ -46,6 +46,7 @@ STATUS_COLORS = {
     gstr1_builder.NO_SALES: ATTENTION,
 }
 FREEZABLE = {gstr1_builder.READY, gstr1_builder.CHANGED}
+MAX_NUMBERS_SHOWN = 10  # missing document numbers listed per series
 
 
 def version_text(client: Gstr1Client, language: str) -> str:
@@ -59,6 +60,9 @@ def version_text(client: Gstr1Client, language: str) -> str:
 
 def next_step_text(client: Gstr1Client, language: str) -> str:
     if client.status != gstr1_builder.BLOCKED:
+        if client.gaps and client.status in FREEZABLE:
+            missing = sum(len(gap.missing) for gap in client.gaps)
+            return text("g1_next_gaps", language, count=missing)
         return text(f"g1_next_{client.status}", language)
     reasons = []
     if client.held:
@@ -86,15 +90,16 @@ def row_cells(client: Gstr1Client, language: str) -> list[str]:
 
 
 class Gstr1Dialog(QDialog):
-    """`refresh` checks the approved bills again and reads the state; `prepare(freeze, nil)` freezes the clients
-    with the given codes and returns the new state. Both may take a few seconds."""
+    """`refresh` checks the approved bills again and reads the state; `prepare(freeze, nil, gaps)` freezes the clients
+    with the given codes (`gaps`: those whose missing document numbers the operator confirmed as cancelled) and
+    returns the new state. Both may take a few seconds."""
 
     def __init__(
         self,
         overview: Gstr1Overview,
         language: str,
         refresh: Callable[[], Gstr1Overview],
-        prepare: Callable[[list[str], list[str]], Gstr1Overview],
+        prepare: Callable[[list[str], list[str], list[str]], Gstr1Overview],
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
@@ -216,6 +221,7 @@ class Gstr1Dialog(QDialog):
         language, period = self.language, self.overview.period
         lines = "\n".join(
             text("g1_client_line", language, client=f"{c.code} - {c.name}", taxable=f"{c.taxable:,.2f}", waiting=c.waiting)
+            + (f" {text('g1_earlier_note', language, count=c.earlier_dated)}" if c.earlier_dated else "")
             for c in clients
         )
         box = QMessageBox(
@@ -230,12 +236,31 @@ class Gstr1Dialog(QDialog):
         tick.toggled.connect(ok.setEnabled)
         return box.exec() == QMessageBox.StandardButton.Ok and tick.isChecked()
 
+    def _gaps_confirmed(self, clients: list[Gstr1Client]) -> bool:
+        """Ask whether the numbers missing from the document series were cancelled. Declining skips those clients."""
+        language = self.language
+        lines = []
+        for client in clients:
+            for gap in client.gaps:
+                shown = ", ".join(gap.missing[:MAX_NUMBERS_SHOWN]) + (" ..." if len(gap.missing) > MAX_NUMBERS_SHOWN else "")
+                lines.append(text(
+                    "g1_gaps_line", language, client=f"{client.code} - {client.name}", first=gap.first, last=gap.last,
+                    found=gap.found, count=len(gap.missing), numbers=shown,
+                ))
+        answer = QMessageBox.question(
+            self, text("g1_gaps_title", language), text("g1_gaps_text", language, lines="\n".join(lines)),
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No,
+        )
+        return answer == QMessageBox.StandardButton.Yes
+
     def _freeze(self, clients: list[Gstr1Client]) -> None:
         if not self._confirmed(clients):
             return
         codes = [client.code for client in clients]
+        with_gaps = [client for client in clients if client.gaps]
+        gaps = [client.code for client in with_gaps] if with_gaps and self._gaps_confirmed(with_gaps) else []
         before = {client.code: client.version for client in clients}
-        if not self._run(lambda: self._prepare(codes, [])):
+        if not self._run(lambda: self._prepare(codes, [], gaps)):
             return
         done = [c for c in self.overview.clients if c.code in before and c.status == gstr1_builder.FROZEN and c.version > before[c.code]]
         key = "g1_done" if done else "g1_nothing"
@@ -257,7 +282,7 @@ class Gstr1Dialog(QDialog):
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No,
         )
         if answer == QMessageBox.StandardButton.Yes:
-            self._run(lambda: self._prepare([], [client.code]))
+            self._run(lambda: self._prepare([], [client.code], []))
 
     def _open_review(self) -> None:
         client = self._selected()

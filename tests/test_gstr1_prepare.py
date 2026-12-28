@@ -130,8 +130,8 @@ def test_freezing_again_changes_nothing_until_the_bills_change(books: Books) -> 
     freeze(PERIOD, "C999")
 
     assert client(freeze(PERIOD, "C999")).version == 1  # nothing changed: no second version
-    books.read(bill("S-1"), bill("S-3"))
-    books.approve("S-1", "S-3")
+    books.read(bill("S-1"), bill("S-2"))
+    books.approve("S-1", "S-2")
 
     changed = client(g1.prepare_gstr1(PERIOD))  # the error check picks up the new bill, nothing is frozen
     assert (changed.status, changed.version, changed.bills) == (g1.CHANGED, 1, 2)
@@ -170,7 +170,53 @@ def test_a_sales_file_that_cannot_be_read_blocks_with_the_reason(books: Books) -
     row = client(g1.gstr1_overview(PERIOD))
 
     assert row.status == g1.BLOCKED
-    assert "ValueError" in row.problem
+    assert row.problem == "S-1: has no valid date"
+
+
+def test_bills_that_cannot_be_reported_block_the_freeze_and_are_named(books: Books) -> None:
+    books.read(bill("S-1"), bill("BAD 2"), bill("S-3", taxable_value=50000.0, igst=8870.0, grand_total=58870.0))
+    books.approve("S-1", "BAD 2", "S-3")  # the error check passes all three: the rules here are stricter
+
+    row = client(freeze(PERIOD, "C999"))
+
+    assert row.status == g1.BLOCKED
+    assert "BAD 2: not a valid document number" in row.problem
+    assert "S-3: the tax is not a single GST rate" in row.problem
+    assert not books.snapshots.exists()
+
+
+def test_missing_numbers_must_be_confirmed_as_cancelled_before_the_freeze(books: Books) -> None:
+    books.read(bill("S-1"), bill("S-2"), bill("S-5"))
+    books.approve("S-1", "S-2", "S-5")
+
+    unconfirmed = client(freeze(PERIOD, "C999"))
+
+    assert unconfirmed.status == g1.READY and not books.snapshots.exists()
+    [gap] = unconfirmed.gaps
+    assert (gap.doc_num, gap.first, gap.last, gap.found, gap.missing) == (1, "S-1", "S-5", 3, ("S-3", "S-4"))
+
+    row = client(g1.prepare_gstr1(PERIOD, freeze_codes=["C999"], gaps_confirmed=["C999"], operator=OPERATOR, confirmed=True))
+
+    assert row.status == g1.FROZEN
+    payload = json.loads((books.snapshots / row.json_file).read_text(encoding="utf-8"))
+    assert payload["doc_issue"]["doc_det"][0]["docs"] == [
+        {"num": 1, "from": "S-1", "to": "S-5", "totnum": 5, "cancel": 2, "net_issue": 3}]
+    [snapshot] = books.manifest()
+    assert snapshot["missing_numbers_confirmed_cancelled"] == [
+        {"doc_num": 1, "series": "S-", "first": "S-1", "last": "S-5", "missing": ["S-3", "S-4"]}]
+
+
+def test_the_frozen_file_is_in_the_current_format_with_the_hsn_in_two_parts(books: Books) -> None:
+    books.read(bill("S-1"))
+    books.approve("S-1")
+
+    row = client(freeze(PERIOD, "C999"))
+
+    payload = json.loads((books.snapshots / row.json_file).read_text(encoding="utf-8"))
+    assert payload["version"] == "GST3.2.5"
+    assert list(payload["hsn"]) == ["hsn_b2b"]  # the only buyer is registered
+    assert payload["hsn"]["hsn_b2b"][0]["uqc"] == "OTH"  # the bill shows no unit
+    assert "val" not in payload["hsn"]["hsn_b2b"][0]
 
 
 @pytest.mark.parametrize("frequency", ["Quarterly", "QRMP", " quarterly "])
