@@ -1,11 +1,10 @@
 import csv
 import email
-import imaplib
 import json
-import os
 import re
 import socket
 import sys
+from dataclasses import dataclass, field
 from datetime import datetime
 from email.header import decode_header
 from email.message import Message
@@ -17,6 +16,8 @@ import pandas as pd
 
 from gst_auto.core import data_paths, report_paths
 from gst_auto.core.log_config import setup_logging
+from gst_auto.core.mail import gmail_credentials, open_imap
+from gst_auto.core.periods import financial_year
 from gst_auto.core.workspace import CLIENTS_DIR
 
 # Force IPv4 (AF_INET) so Indian mobile hotspots don't hang on IPv6 routes
@@ -47,15 +48,28 @@ ClientRecord = tuple[str, str, str]
 
 BASE_DIR = CLIENTS_DIR
 MASTER_CSV = data_paths.data_file("client_master.csv")
-FINANCIAL_YEAR = "2026-27"
 DEFAULT_PERIOD = "11-2026"
-IMAP_HOST = "gmail.com"
 ALLOWED_EXTS = {".csv", ".xls", ".xlsx", ".pdf", ".jpg", ".jpeg", ".png"}
 
 GSTIN_REGEX = re.compile(r"[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}")
 PERIOD_REGEX = re.compile(r"\b(0[1-9]|1[0-2])-20[0-9]{2}\b")
 APPROVAL_REGEX = re.compile(r"\b(APPROVED|APPROVE|CONFIRMED|PROCEED|OK TO FILE|GO AHEAD)\b", re.IGNORECASE)
 REJECTION_REGEX = re.compile(r"\b(NOT APPROVED|DO NOT FILE|HOLD|REJECT|CORRECTION|WRONG)\b", re.IGNORECASE)
+
+@dataclass(frozen=True)
+class UnmatchedEmail:
+    sender: str
+    subject: str
+    attachments: int
+
+
+@dataclass(frozen=True)
+class FetchResult:
+    saved_files: int
+    clients: list[str]  # codes of the clients whose uploads folder received files
+    approvals: int  # GSTR-3B approval replies recorded
+    unmatched: list[UnmatchedEmail] = field(default_factory=list)  # bills from senders that match no client
+
 
 def decode_mime_str(value: str | None) -> str:
     if not value:
@@ -127,7 +141,7 @@ def mark_gstr3b_client_approved(code: str, gstin: str, name: str, period: str, s
             df.loc[mask, "status"] = "CLIENT_APPROVED"
             df.to_csv(summary_csv, index=False)
 
-    draft_json = BASE_DIR / f"{code}_{gstin}" / FINANCIAL_YEAR / period / "07_GSTR3B_Draft" / f"GSTR3B_Draft_{gstin}_{fp}.json"
+    draft_json = BASE_DIR / f"{code}_{gstin}" / financial_year(period) / period / "07_GSTR3B_Draft" / f"GSTR3B_Draft_{gstin}_{fp}.json"
     if draft_json.exists():
         data = json.loads(draft_json.read_text(encoding="utf-8"))
         data["client_approval"] = {
@@ -159,9 +173,9 @@ def mark_gstr3b_client_approved(code: str, gstin: str, name: str, period: str, s
             "reply_snippet": snippet,
         })
 
-def fetch_attachments_and_approvals(default_period: str = DEFAULT_PERIOD, unread_only: bool = True) -> None:
-    user_email = os.environ.get("GMAIL_SENDER", "").strip()
-    app_password = os.environ.get("GMAIL_APP_PASSWORD", "").replace(" ", "").strip()
+def fetch_attachments_and_approvals(default_period: str = DEFAULT_PERIOD, unread_only: bool = True) -> FetchResult:
+    """Save the bills clients emailed into their upload folders. Emails are only read, never marked as read."""
+    user_email, app_password = gmail_credentials()
 
     if not user_email or not app_password:
         raise RuntimeError("Set GMAIL_SENDER and GMAIL_APP_PASSWORD environment variables first.")
@@ -175,13 +189,7 @@ def fetch_attachments_and_approvals(default_period: str = DEFAULT_PERIOD, unread
             for row in csv.DictReader(lf):
                 processed_msg_ids.add(row.get("message_id", "").strip())
 
-    try:
-        mail = imaplib.IMAP4_SSL(IMAP_HOST, 993, timeout=15)
-    except (TimeoutError, OSError) as net_err:
-        print(f"[WARN] Could not reach {IMAP_HOST}:993 ({net_err}). Check firewall/network or run with -SkipGmail.")
-        return
-    
-    mail.login(user_email, app_password)
+    mail = open_imap(user_email, app_password)
     mail.select("INBOX")
 
     search_criteria = "(UNSEEN)" if unread_only else "(ALL)"
@@ -189,12 +197,13 @@ def fetch_attachments_and_approvals(default_period: str = DEFAULT_PERIOD, unread
     if status != "OK" or not messages[0]:
         print("No matching emails found in Inbox.")
         mail.logout()
-        return
+        return FetchResult(0, [], 0)
 
     msg_nums = messages[0].split()
     saved_files = 0
     approved_clients = 0
-    unmatched_emails = 0
+    unmatched: list[UnmatchedEmail] = []
+    saved_clients: set[str] = set()
 
     log_exists = log_path.exists()
     with open(log_path, mode="a", newline="", encoding="utf-8") as log_file:
@@ -206,7 +215,7 @@ def fetch_attachments_and_approvals(default_period: str = DEFAULT_PERIOD, unread
             writer.writeheader()
 
         for num in msg_nums:
-            _, data = mail.fetch(num, "(RFC822)")
+            _, data = mail.fetch(num, "(BODY.PEEK[])")  # PEEK: reading must not mark the email as read
             raw_email = cast("tuple[bytes, bytes]", data[0])[1]
             msg = email.message_from_bytes(raw_email)
 
@@ -271,11 +280,11 @@ def fetch_attachments_and_approvals(default_period: str = DEFAULT_PERIOD, unread
 
             if not client_match:
                 print(f"[UNMATCHED] From: {sender_addr} | Subject: '{subject}' ({len(attachments)} attachment(s))")
-                unmatched_emails += 1
+                unmatched.append(UnmatchedEmail(sender_addr, subject, len(attachments)))
                 continue
 
             code, gstin, _ = client_match
-            dest_dir = BASE_DIR / f"{code}_{gstin}" / FINANCIAL_YEAR / target_period / "01_Raw_Uploads"
+            dest_dir = BASE_DIR / f"{code}_{gstin}" / financial_year(target_period) / target_period / "01_Raw_Uploads"
             dest_dir.mkdir(parents=True, exist_ok=True)
 
             count_for_msg = 0
@@ -301,12 +310,14 @@ def fetch_attachments_and_approvals(default_period: str = DEFAULT_PERIOD, unread
                 "files_saved": count_for_msg,
             })
             processed_msg_ids.add(msg_id)
+            saved_clients.add(code)
 
     mail.logout()
     print(
         f"\nFetch Complete! Saved {saved_files} attachment(s) | "
-        f"GSTR-3B Approvals Recorded: {approved_clients} | Unmatched emails: {unmatched_emails}"
+        f"GSTR-3B Approvals Recorded: {approved_clients} | Unmatched emails: {len(unmatched)}"
     )
+    return FetchResult(saved_files, sorted(saved_clients), approved_clients, unmatched)
 
 def main() -> None:
     setup_logging()

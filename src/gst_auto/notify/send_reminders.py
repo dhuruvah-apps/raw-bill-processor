@@ -1,10 +1,9 @@
 import csv
-import os
 import smtplib
 import socket
-import ssl
 import sys
 import time
+from dataclasses import dataclass, field
 from datetime import datetime
 from email.message import EmailMessage
 from pathlib import Path
@@ -12,6 +11,7 @@ from typing import Literal
 
 from gst_auto.core import report_paths
 from gst_auto.core.log_config import setup_logging
+from gst_auto.core.mail import gmail_credentials, open_smtp, practice_name
 
 # Force IPv4 (AF_INET) so Indian mobile hotspots don't hang on IPv6 routes
 _orig_getaddrinfo = socket.getaddrinfo
@@ -37,49 +37,100 @@ def _ipv4_only_getaddrinfo(
 socket.getaddrinfo = _ipv4_only_getaddrinfo
 
 DEFAULT_PERIOD = "11-2026"
-PRACTICE_NAME = "Your Accounting Practice"  # Customize your firm name
-SMTP_HOST = "gmail.com"
-SMTP_PORT = 465
 DELAY_SECONDS = 2.0  # Gentle pacing between emails
 
+# What a reminder run does with each client
+SEND = "SEND"
+NO_EMAIL = "NO_EMAIL"
+ALREADY_SENT = "ALREADY_SENT"
 
-def send_batch_reminders(period: str = DEFAULT_PERIOD, dry_run: bool = False) -> None:
-    sender_email = os.environ.get("GMAIL_SENDER", "").strip()
-    app_password = os.environ.get("GMAIL_APP_PASSWORD", "").replace(" ", "").strip()
+
+@dataclass(frozen=True)
+class ReminderTarget:
+    code: str
+    name: str
+    gstin: str
+    email: str
+    action: str  # SEND, NO_EMAIL or ALREADY_SENT
+
+
+@dataclass(frozen=True)
+class ReminderResult:
+    sent: int
+    skipped: int
+    failed: list[tuple[str, str]] = field(default_factory=list)  # (client, why the email could not be sent)
+
+
+def _pending_csv(period: str) -> Path:
+    path = report_paths.period_report(period, report_paths.INTAKE, f"pending_reminders_{period}.csv")
+    if not path.exists():
+        raise FileNotFoundError(f"Missing {path}. Run 'python intake_status.py {period}' first.")
+    return path
+
+
+def _sent_log(period: str) -> Path:
+    return report_paths.period_report(period, report_paths.NOTIFICATIONS, f"sent_reminders_log_{period}.csv")
+
+
+def _already_sent(log_path: Path) -> set[str]:
+    sent: set[str] = set()
+    if log_path.exists():
+        with open(log_path, encoding="utf-8-sig") as lf:
+            for row in csv.DictReader(lf):
+                sent.add(row.get("gstin", "").strip().upper())
+    return sent
+
+
+def _decide(row: dict[str, str], already_sent: set[str]) -> str:
+    email = row.get("client_email", "").strip()
+    if not email or "@" not in email:
+        return NO_EMAIL
+    if row.get("gstin", "").strip().upper() in already_sent:
+        return ALREADY_SENT
+    return SEND
+
+
+def plan_reminders(period: str = DEFAULT_PERIOD) -> list[ReminderTarget]:
+    """Who a reminder run would email, and who it would skip and why. Sends nothing."""
+    with open(_pending_csv(period), encoding="utf-8-sig") as f:
+        rows = list(csv.DictReader(f))
+    already_sent = _already_sent(_sent_log(period))
+    return [
+        ReminderTarget(
+            row.get("client_code", "").strip(), row.get("legal_name", "").strip(),
+            row.get("gstin", "").strip().upper(), row.get("client_email", "").strip(), _decide(row, already_sent),
+        )
+        for row in rows
+    ]
+
+
+def send_batch_reminders(period: str = DEFAULT_PERIOD, dry_run: bool = False) -> ReminderResult:
+    sender_email, app_password = gmail_credentials()
 
     if not dry_run and (not sender_email or not app_password):
         raise RuntimeError(
             "Set GMAIL_SENDER and GMAIL_APP_PASSWORD environment variables before sending."
         )
 
-    csv_path = report_paths.period_report(period, report_paths.INTAKE, f"pending_reminders_{period}.csv")
-    if not csv_path.exists():
-        raise FileNotFoundError(
-            f"Missing {csv_path}. Run 'python intake_status.py {period}' first."
-        )
-
-    log_path = report_paths.period_report(period, report_paths.NOTIFICATIONS, f"sent_reminders_log_{period}.csv")
-    already_sent: set[str] = set()
-    if log_path.exists():
-        with open(log_path, encoding="utf-8-sig") as lf:
-            for row in csv.DictReader(lf):
-                already_sent.add(row.get("gstin", "").strip().upper())
+    csv_path = _pending_csv(period)
+    log_path = _sent_log(period)
+    already_sent = _already_sent(log_path)
 
     with open(csv_path, encoding="utf-8-sig") as f:
         pending_rows = list(csv.DictReader(f))
 
     if not pending_rows:
         print(f"No pending clients found in {csv_path.name}.")
-        return
+        return ReminderResult(0, 0)
 
-    context = ssl.create_default_context()
     sent_count = 0
     skipped_count = 0
+    failed: list[tuple[str, str]] = []
 
     server: smtplib.SMTP_SSL | None = None
     if not dry_run:
-        server = smtplib.SMTP_SSL(SMTP_HOST, SMTP_PORT, context=context)
-        server.login(sender_email, app_password)
+        server = open_smtp(sender_email, app_password)
+    firm = practice_name()
 
     try:
         log_exists = log_path.exists()
@@ -97,31 +148,37 @@ def send_batch_reminders(period: str = DEFAULT_PERIOD, dry_run: bool = False) ->
                 to_email = row.get("client_email", "").strip()
                 reminder_body = row.get("reminder_text", "").strip()
 
-                if not to_email or "@" not in to_email:
+                decision = _decide(row, already_sent)
+                if decision == NO_EMAIL:
                     print(f"[SKIP] {code} ({name}) -> Missing/invalid email")
                     skipped_count += 1
                     continue
 
-                if gstin in already_sent:
+                if decision == ALREADY_SENT:
                     print(f"[SKIP] {code} ({name}) -> Already reminded for {period}")
                     skipped_count += 1
                     continue
 
                 msg = EmailMessage()
                 msg["Subject"] = f"Action Required: GST Data & Bills for {period} | {name} ({gstin})"
-                msg["From"] = f"{PRACTICE_NAME} <{sender_email or 'preview@gmail.com'}>"
+                msg["From"] = f"{firm} <{sender_email or 'preview@gmail.com'}>"
                 msg["To"] = to_email
                 msg.set_content(
                     f"{reminder_body}\n\n"
                     f"Accepted Formats: Excel (.xlsx/.xls), CSV, PDF invoices, or clear photos/scans of bills.\n"
                     f"Reply directly to this email with your attachments or upload them to your shared folder.\n\n"
-                    f"Regards,\n{PRACTICE_NAME}"
+                    f"Regards,\n{firm}"
                 )
 
                 if dry_run:
                     print(f"[DRY RUN] Would email {to_email} | Subject: {msg['Subject']}")
                 elif server is not None:
-                    server.send_message(msg)
+                    try:
+                        server.send_message(msg)
+                    except (smtplib.SMTPException, OSError) as exc:
+                        print(f"[FAILED] {code} -> {name} <{to_email}>: {exc}")
+                        failed.append((f"{code} - {name}", str(exc)))
+                        continue
                     writer.writerow({
                         "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
                         "client_code": code,
@@ -129,6 +186,7 @@ def send_batch_reminders(period: str = DEFAULT_PERIOD, dry_run: bool = False) ->
                         "client_email": to_email,
                         "status": "SENT",
                     })
+                    log_file.flush()
                     print(f"[SENT] {code} -> {name} <{to_email}>")
                     sent_count += 1
                     time.sleep(DELAY_SECONDS)
@@ -136,7 +194,8 @@ def send_batch_reminders(period: str = DEFAULT_PERIOD, dry_run: bool = False) ->
         if server:
             server.quit()
 
-    print(f"\nDone! Sent: {sent_count} | Skipped: {skipped_count}")
+    print(f"\nDone! Sent: {sent_count} | Skipped: {skipped_count}" + (f" | Failed: {len(failed)}" if failed else ""))
+    return ReminderResult(sent_count, skipped_count, failed)
 
 
 def main() -> None:

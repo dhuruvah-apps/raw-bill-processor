@@ -16,6 +16,7 @@ import pandas as pd
 from gst_auto.core import data_paths, report_paths
 from gst_auto.core.exceptions_util import clear_stage_issue, record_stage_issue
 from gst_auto.core.log_config import setup_logging
+from gst_auto.core.mail import SMTP_HOST, SMTP_PORT, practice_name
 from gst_auto.core.workspace import CLIENTS_DIR, ENV_FILE
 
 # Force IPv4 (AF_INET) so Indian mobile hotspots don't hang on IPv6 routes
@@ -39,9 +40,6 @@ MASTER_CSV = data_paths.data_file("client_master.csv")
 FINANCIAL_YEAR = "2026-27"
 DEFAULT_PERIOD = "11-2026"
 GSTR3B_ISSUE = "gstr3b_issue"
-PRACTICE_NAME = "Your Accounting Practice"  # Customize your firm name
-SMTP_HOST = "gmail.com"
-SMTP_PORT = 465
 DELAY_SECONDS = 2.0
 
 
@@ -476,7 +474,7 @@ def send_challan_approval_emails(
                         f"Please reply 'APPROVED' so we can proceed with final GSTR-3B filing."
                     )
 
-                msg["From"] = f"{PRACTICE_NAME} <{sender_email or 'preview@gmail.com'}>"
+                msg["From"] = f"{practice_name()} <{sender_email or 'preview@gmail.com'}>"
                 msg["To"] = to_email
                 msg.set_content(
                     f"Dear {name} (GSTIN: {gstin}),\n\n"
@@ -487,7 +485,7 @@ def send_challan_approval_emails(
                     f"  - Eligible ITC (GSTR-2B)    : Rs. {r['eligible_itc_total']:,.2f}\n"
                     f"------------------------------------------------------------\n"
                     f"{action_line}\n\n"
-                    f"Regards,\n{PRACTICE_NAME}"
+                    f"Regards,\n{practice_name()}"
                 )
 
                 if dry_run:

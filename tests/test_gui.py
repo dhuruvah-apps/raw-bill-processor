@@ -11,13 +11,16 @@ from PySide6.QtWidgets import QApplication, QDialog, QInputDialog, QLineEdit, QM
 from gst_auto.core import exceptions_util
 from gst_auto.core.secrets import missing_required_secrets
 from gst_auto.models import Bill
-from gst_auto.pipeline import bill_review, hygiene, intake, master_data
+from gst_auto.notify.fetch_gmail_attachments import FetchResult, UnmatchedEmail
+from gst_auto.pipeline import bill_review, hygiene, intake, intake_status, master_data
 from gst_auto.ui import exceptions_dialog, formatting, main_window, translations
 from gst_auto.ui.bill_edit_dialog import BillEditDialog
 from gst_auto.ui.exceptions_dialog import ExceptionsDialog
+from gst_auto.ui.gmail_fetch_dialog import GmailFetchResultDialog
 from gst_auto.ui.hygiene_dialog import HygieneDialog
 from gst_auto.ui.main_window import MainWindow
 from gst_auto.ui.master_data_manager import ManageDialog, RecordDialog
+from gst_auto.ui.upload_status_dialog import UploadStatusDialog
 from tests.sample_clients import DEMO_CLIENT, SECOND_CLIENT, held_row, write_held
 
 if TYPE_CHECKING:
@@ -281,6 +284,121 @@ def test_the_error_check_dialog_shows_each_client_and_points_to_the_details(tmp_
     assert not clear.errors_button.isEnabled()
     nothing = HygieneDialog(hygiene.HygieneReport("11-2026", [], None), "ta")
     assert "ஒப்புதல் பெற்ற பில்கள் இல்லை" in nothing.summary.text()
+    assert app is not None
+
+
+def test_the_upload_dialog_confirms_who_gets_an_email_before_anything_is_sent(
+    workspace: Workspace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    app = QApplication.instance() or QApplication([])
+    pending = workspace.reports / "11-2026" / "01_Intake" / "pending_reminders_11-2026.csv"
+    pending.parent.mkdir(parents=True)
+    pending.write_text(
+        "client_code,legal_name,gstin,client_email,reminder_text\n"
+        "C001,One Ltd,G1,c1@example.com,Please send\nC002,Two Ltd,G2,,Please send\n",
+        encoding="utf-8",
+    )
+    clients = [
+        intake_status.ClientUpload("C001", "One Ltd", "G1", "Monthly", 0, 0, 0, intake_status.PENDING_UPLOAD, "c1@example.com"),
+        intake_status.ClientUpload("C002", "Two Ltd", "G2", "Monthly", 0, 0, 0, intake_status.PENDING_UPLOAD, ""),
+        intake_status.ClientUpload("C004", "Four Ltd", "G4", "Monthly", 2, 5, 0, intake_status.READY, "c4@example.com"),
+    ]
+    report = intake_status.UploadStatusReport("11-2026", clients, pending)
+    asked: list[str] = []
+    answer = [QMessageBox.StandardButton.No]
+
+    def exec_box(box: QMessageBox) -> QMessageBox.StandardButton:
+        asked.append(box.text() + "|" + box.detailedText())
+        return answer[0]
+
+    monkeypatch.setattr(QMessageBox, "exec", exec_box)
+    dialog = UploadStatusDialog(report, "en", can_email=True)
+
+    assert dialog.summary.text() == "2 of 3 client(s) have not uploaded anything for this period."
+    assert [_cell(dialog.table, 0, column) for column in range(5)] == [
+        "C001 - One Ltd", "0", "0", "0", "Nothing uploaded"]
+    assert dialog.send_button.isEnabled()
+
+    dialog._send()  # the operator says No
+    assert not dialog.send_requested
+    assert "Email a reminder to 1 client(s)" in asked[0]
+    assert "1 with no valid email address" in asked[0]
+    assert "C001 - One Ltd <c1@example.com>" in asked[0]
+
+    answer[0] = QMessageBox.StandardButton.Yes
+    confirmed = UploadStatusDialog(report, "en", can_email=True)
+    confirmed._send()
+    assert confirmed.send_requested
+    assert app is not None
+
+
+def test_the_upload_dialog_sends_nothing_without_gmail_settings_or_anyone_to_email(
+    workspace: Workspace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    app = QApplication.instance() or QApplication([])
+    told: list[str] = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda _p, _t, message: told.append(message))
+    monkeypatch.setattr(QMessageBox, "information", lambda _p, _t, message: told.append(message))
+    pending = workspace.reports / "11-2026" / "01_Intake" / "pending_reminders_11-2026.csv"
+    pending.parent.mkdir(parents=True)
+    pending.write_text("client_code,legal_name,gstin,client_email,reminder_text\nC002,Two Ltd,G2,,x\n", encoding="utf-8")
+    waiting = intake_status.ClientUpload("C002", "Two Ltd", "G2", "Monthly", 0, 0, 0, intake_status.PENDING_UPLOAD, "")
+    report = intake_status.UploadStatusReport("11-2026", [waiting], pending)
+
+    UploadStatusDialog(report, "en", can_email=False)._send()
+    nobody = UploadStatusDialog(report, "en", can_email=True)
+    nobody._send()
+
+    assert "Gmail sender address and App Password in Settings" in told[0]
+    assert told[1].startswith("No reminder can be sent.")
+    assert not nobody.send_requested
+    all_in = UploadStatusDialog(intake_status.UploadStatusReport("11-2026", [], None), "en", can_email=True)
+    assert all_in.summary.text() == "No clients found. Add clients under Master Data first."
+    assert not all_in.send_button.isEnabled()
+    assert app is not None
+
+
+def test_the_gmail_result_offers_to_process_what_was_saved(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    app = QApplication.instance() or QApplication([])
+    fetched = FetchResult(3, ["C001", "C002"], 0, [UnmatchedEmail("a@example.com", "Bills", 2)])
+
+    dialog = GmailFetchResultDialog(fetched, "en", can_process=True)
+
+    assert "Saved 3 file(s) for 2 client(s): C001, C002." in dialog.summary.text()
+    assert "a@example.com - Bills (2)" in dialog.unmatched.toPlainText()
+    assert not dialog.process_button.isHidden()
+    dialog._process()
+    assert dialog.process_requested
+
+    assert not GmailFetchResultDialog(fetched, "en", can_process=False).process_button.isEnabled()
+    nothing = GmailFetchResultDialog(FetchResult(0, [], 0), "en", can_process=True)
+    assert nothing.summary.text() == "No new bills were found."
+    assert nothing.process_button.isHidden()
+    assert app is not None
+
+
+def test_fetching_from_gmail_asks_for_the_gmail_settings_first(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    app = QApplication.instance() or QApplication([])
+    monkeypatch.delenv("GMAIL_SENDER", raising=False)
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    warnings: list[str] = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda _p, _t, message: warnings.append(message))
+    window = MainWindow()
+
+    assert window.fetch_gmail_action.isEnabled()
+    assert window.upload_status_action.isEnabled()
+    window._fetch_from_gmail()
+
+    assert "Gmail sender address and App Password in Settings" in warnings[0]
+    assert not window._busy
+    window._set_busy(True)
+    assert not window.fetch_gmail_action.isEnabled()
+    assert not window.upload_status_action.isEnabled()
+    window.close()
     assert app is not None
 
 

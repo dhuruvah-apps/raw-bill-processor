@@ -7,12 +7,14 @@ file in the workspace and take effect immediately.
 | --- | --- | --- |
 | Gemini API Key | Yes | Reading bills (OCR and extraction) |
 | Gmail App Password | Yes | Sending reminders and alerts |
-| Gmail Sender | No | The address mails are sent from |
+| Gmail Sender | Only for email features | The Gmail address used to send reminders and to read client emails |
 | Partner Alert Emails | No | Extra recipients for alerts |
+| Practice Name | No | The firm name signed on reminder emails (a placeholder is used until it is set) |
 | Language | No | English (`en`) or Tamil (`ta`) |
 
 Until both required values are present the app shows a banner and keeps **Process**, **Retry**, **Refresh**,
-**Export**, **Approve** and **Reject** disabled. Master data and settings stay available.
+**Export**, **Approve** and **Reject** disabled. Master data and settings stay available. The email features in
+the Compliance menu need the Gmail sender address as well as the App Password, and ask for them when missing.
 
 ## Where values come from
 

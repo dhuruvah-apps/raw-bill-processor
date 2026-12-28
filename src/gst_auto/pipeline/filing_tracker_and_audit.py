@@ -15,15 +15,13 @@ import pandas as pd
 
 from gst_auto.core import data_paths, report_paths
 from gst_auto.core.log_config import setup_logging
+from gst_auto.core.mail import SMTP_HOST, SMTP_PORT, practice_name
 from gst_auto.core.workspace import CLIENTS_DIR, ENV_FILE
 
 BASE_DIR = CLIENTS_DIR
 MASTER_CSV = data_paths.data_file("client_master.csv")
 FINANCIAL_YEAR = "2026-27"
 DEFAULT_PERIOD = "11-2026"
-PRACTICE_NAME = "Your Accounting Practice"
-SMTP_HOST = "gmail.com"
-SMTP_PORT = 465
 
 FY_PERIODS = [
     "04-2026", "05-2026", "06-2026", "07-2026", "08-2026", "09-2026",
@@ -428,7 +426,7 @@ def send_partner_notice_sla_alerts(notices_df: pd.DataFrame, dry_run: bool = Fal
         + "\n\n".join(lines)
         + "\n\nOnce replied, log the reply ARN via:\n"
         + "  python step11_filing_tracker_and_audit.py --log-notice-reply <REF_ID> <REPLY_ARN>\n\n"
-        + f"— {PRACTICE_NAME} Automation"
+        + f"— {practice_name()} Automation"
     )
 
     if dry_run:
@@ -438,7 +436,7 @@ def send_partner_notice_sla_alerts(notices_df: pd.DataFrame, dry_run: bool = Fal
 
     msg = EmailMessage()
     msg["Subject"] = subject
-    msg["From"] = f"{PRACTICE_NAME} Alerts <{sender_email}>"
+    msg["From"] = f"{practice_name()} Alerts <{sender_email}>"
     msg["To"] = ", ".join(recipients)
     msg.set_content(body)
 

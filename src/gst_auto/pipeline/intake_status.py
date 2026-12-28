@@ -1,5 +1,6 @@
 import csv
 import sys
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
@@ -8,12 +9,43 @@ import pandas as pd
 from gst_auto.core import data_paths, report_paths
 from gst_auto.core.exceptions_util import clear_report_csv
 from gst_auto.core.log_config import setup_logging
+from gst_auto.core.periods import financial_year
 from gst_auto.core.workspace import CLIENTS_DIR
 
 BASE_DIR = CLIENTS_DIR
 MASTER_CSV = data_paths.data_file("client_master.csv")
-FINANCIAL_YEAR = "2026-27"
 DEFAULT_PERIOD = "11-2026"
+
+# Where a client's period stands
+FOLDER_MISSING = "FOLDER_MISSING"
+PENDING_UPLOAD = "PENDING_UPLOAD"
+IN_QUEUE = "IN_QUEUE"
+NEEDS_REVIEW = "NEEDS_REVIEW"
+READY = "READY_FOR_STEP3"
+
+
+@dataclass(frozen=True)
+class ClientUpload:
+    code: str
+    name: str
+    gstin: str
+    frequency: str
+    files: int  # files received: waiting, archived or failed
+    clean: int  # bills read without problems
+    exceptions: int  # held bills and failed files
+    status: str
+    email: str
+
+
+@dataclass(frozen=True)
+class UploadStatusReport:
+    period: str
+    clients: list[ClientUpload]
+    reminders_file: Path | None  # the follow-up list for clients with no uploads, when there is one
+
+    @property
+    def pending(self) -> list[ClientUpload]:
+        return [client for client in self.clients if client.status == PENDING_UPLOAD]
 
 
 def count_csv_rows(csv_path: Path) -> int:
@@ -40,11 +72,11 @@ def build_reminder_message(legal_name: str, gstin: str, period: str) -> str:
     )
 
 
-def scan_intake_status(period: str = DEFAULT_PERIOD) -> None:
+def scan_intake_status(period: str = DEFAULT_PERIOD) -> UploadStatusReport:
     if not MASTER_CSV.exists():
         raise FileNotFoundError(f"Missing {MASTER_CSV}. Ensure client_master.csv exists.")
 
-    rows: list[dict[str, str | int]] = []
+    clients: list[ClientUpload] = []
     pending_reminders: list[dict[str, str]] = []
 
     with open(MASTER_CSV, encoding="utf-8-sig") as f:
@@ -57,7 +89,7 @@ def scan_intake_status(period: str = DEFAULT_PERIOD) -> None:
             email = client.get("client_email", "").strip()
             whatsapp = client.get("client_whatsapp", "").strip()
 
-            period_dir = BASE_DIR / f"{code}_{gstin}" / FINANCIAL_YEAR / period
+            period_dir = BASE_DIR / f"{code}_{gstin}" / financial_year(period) / period
             raw_dir = period_dir / "01_Raw_Uploads"
             proc_dir = period_dir / "02_Processed"
             exc_dir = period_dir / "03_Exceptions"
@@ -74,28 +106,21 @@ def scan_intake_status(period: str = DEFAULT_PERIOD) -> None:
             total_received = queued_files + archived_files + failed_files
 
             if not period_dir.exists():
-                status = "FOLDER_MISSING"
+                status = FOLDER_MISSING
             elif total_received == 0:
-                status = "PENDING_UPLOAD"
+                status = PENDING_UPLOAD
             elif queued_files > 0:
-                status = "IN_QUEUE"
+                status = IN_QUEUE
             elif exception_rows > 0 or failed_files > 0:
-                status = "NEEDS_REVIEW"
+                status = NEEDS_REVIEW
             else:
-                status = "READY_FOR_STEP3"
+                status = READY
 
-            rows.append({
-                "Code": code,
-                "Client": name[:24],
-                "GSTIN": gstin,
-                "Freq": freq,
-                "Files": total_received,
-                "Clean": clean_rows,
-                "Exceptions": exception_rows + failed_files,
-                "Status": status,
-            })
+            clients.append(ClientUpload(
+                code, name, gstin, freq, total_received, clean_rows, exception_rows + failed_files, status, email,
+            ))
 
-            if status == "PENDING_UPLOAD":
+            if status == PENDING_UPLOAD:
                 pending_reminders.append({
                     "client_code": code,
                     "legal_name": name,
@@ -106,12 +131,18 @@ def scan_intake_status(period: str = DEFAULT_PERIOD) -> None:
                     "reminder_text": build_reminder_message(name, gstin, period),
                 })
 
-    report_df = pd.DataFrame(rows)
+    report_df = pd.DataFrame([
+        {
+            "Code": c.code, "Client": c.name[:24], "GSTIN": c.gstin, "Freq": c.frequency, "Files": c.files,
+            "Clean": c.clean, "Exceptions": c.exceptions, "Status": c.status,
+        }
+        for c in clients
+    ])
 
     print(f"\n=== GST INTAKE DASHBOARD | Period: {period} | Run: {datetime.now():%Y-%m-%d %H:%M} ===\n")
     if report_df.empty:
         print("No clients found in client_master.csv.")
-        return
+        return UploadStatusReport(period, [], None)
 
     print(report_df.to_string(index=False))
 
@@ -120,14 +151,15 @@ def scan_intake_status(period: str = DEFAULT_PERIOD) -> None:
     for k, v in summary.items():
         print(f"  {k}: {v} client(s)")
 
+    out_csv = report_paths.period_report(period, report_paths.INTAKE, f"pending_reminders_{period}.csv")
     if pending_reminders:
-        out_csv = report_paths.period_report(period, report_paths.INTAKE, f"pending_reminders_{period}.csv")
         pd.DataFrame(pending_reminders).to_csv(out_csv, index=False)
         print(f"\n[Action Needed] {len(pending_reminders)} client(s) have 0 uploads.")
         print(f"Saved follow-up list with reminder messages to: {out_csv}\n")
     else:
-        clear_report_csv(report_paths.period_report(period, report_paths.INTAKE, f"pending_reminders_{period}.csv"))
+        clear_report_csv(out_csv)
         print("\n[All Clear] Every client has uploaded files for this period.\n")
+    return UploadStatusReport(period, clients, out_csv if pending_reminders else None)
 
 
 def main() -> None:

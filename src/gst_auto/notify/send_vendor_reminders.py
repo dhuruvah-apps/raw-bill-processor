@@ -14,6 +14,7 @@ import pandas as pd
 
 from gst_auto.core import data_paths, report_paths
 from gst_auto.core.log_config import setup_logging
+from gst_auto.core.mail import SMTP_HOST, SMTP_PORT, practice_name
 from gst_auto.core.workspace import ENV_FILE
 
 # Force IPv4 (AF_INET) so Indian mobile hotspots don't hang on IPv6 routes
@@ -40,11 +41,8 @@ def _ipv4_only_getaddrinfo(
 socket.getaddrinfo = _ipv4_only_getaddrinfo
 
 DEFAULT_PERIOD = "11-2026"
-PRACTICE_NAME = "Your Accounting Practice"  # Customize your firm name
 VENDOR_MASTER_CSV = data_paths.data_file("vendor_master.csv")
 CLIENT_MASTER_CSV = data_paths.data_file("client_master.csv")
-SMTP_HOST = "gmail.com"
-SMTP_PORT = 465
 DELAY_SECONDS = 2.0
 
 def load_env_if_needed() -> None:
@@ -202,7 +200,7 @@ def send_vendor_itc_reminders(period: str = DEFAULT_PERIOD, dry_run: bool = Fals
                 msg["Subject"] = (
                     f"GST ITC Reconciliation ({period}): Missing/Mismatched Invoices for {c_name} ({c_gstin})"
                 )
-                msg["From"] = f"{PRACTICE_NAME} <{sender_email or 'preview@gmail.com'}>"
+                msg["From"] = f"{practice_name()} <{sender_email or 'preview@gmail.com'}>"
                 msg["To"] = to_email
                 if cc_client and c_gstin in client_cc_map:
                     msg["Cc"] = client_cc_map[c_gstin]
@@ -216,7 +214,7 @@ def send_vendor_itc_reminders(period: str = DEFAULT_PERIOD, dry_run: bool = Fals
                     f"Kindly upload/amend these invoice details in your upcoming GSTR-1 / IFF filing at the earliest "
                     f"so input tax credit can be claimed smoothly.\n\n"
                     f"If already filed, please reply with the ARN or amended invoice details.\n\n"
-                    f"Regards,\n{PRACTICE_NAME}"
+                    f"Regards,\n{practice_name()}"
                 )
 
                 if dry_run:

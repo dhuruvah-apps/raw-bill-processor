@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, cast
 from PySide6.QtCore import Qt, QThreadPool, Slot
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
+    QCheckBox,
     QComboBox,
     QDialog,
     QFormLayout,
@@ -29,10 +30,21 @@ from PySide6.QtWidgets import (
 )
 
 from gst_auto.core import periods
+from gst_auto.core.mail import gmail_credentials
 from gst_auto.core.secrets import missing_required_secrets, save_settings
 from gst_auto.core.workspace import WORKSPACE
 from gst_auto.models import Bill
-from gst_auto.pipeline import bill_edit, bill_review, exception_review, hygiene, intake, master_data, tally_export
+from gst_auto.notify import fetch_gmail_attachments, send_reminders
+from gst_auto.pipeline import (
+    bill_edit,
+    bill_review,
+    exception_review,
+    hygiene,
+    intake,
+    intake_status,
+    master_data,
+    tally_export,
+)
 from gst_auto.pipeline.bill_checks import NOTE_SEPARATOR
 from gst_auto.ui.bill_edit_dialog import BillEditDialog
 from gst_auto.ui.desktop import open_path
@@ -44,11 +56,13 @@ from gst_auto.ui.formatting import (
     render_preview,
     source_file_path,
 )
+from gst_auto.ui.gmail_fetch_dialog import GmailFetchResultDialog
 from gst_auto.ui.hygiene_dialog import HygieneDialog, reports_folder
 from gst_auto.ui.master_data_actions import generate_template, import_master_data, open_data_folder
 from gst_auto.ui.master_data_manager import ManageDialog
 from gst_auto.ui.settings_dialog import SettingsDialog
 from gst_auto.ui.translations import data_text, text
+from gst_auto.ui.upload_status_dialog import UploadStatusDialog
 from gst_auto.ui.workers import Worker
 
 if TYPE_CHECKING:
@@ -111,6 +125,11 @@ class MainWindow(QMainWindow):
         self.master_menu.addSeparator()
         self.open_data_action = self.master_menu.addAction("")
         self.open_data_action.triggered.connect(open_data_folder)
+        self.fetch_gmail_action = self.compliance_menu.addAction("")
+        self.fetch_gmail_action.triggered.connect(self._fetch_from_gmail)
+        self.upload_status_action = self.compliance_menu.addAction("")
+        self.upload_status_action.triggered.connect(self._show_upload_status)
+        self.compliance_menu.addSeparator()
         self.hygiene_action = self.compliance_menu.addAction("")
         self.hygiene_action.triggered.connect(self._check_gst_errors)
         self.compliance_menu.addSeparator()
@@ -247,6 +266,8 @@ class MainWindow(QMainWindow):
         self.template_vendors_action.setText(text("template_vendors", self.language))
         self.open_data_action.setText(text("open_data_folder", self.language))
         self.compliance_menu.setTitle(text("compliance_menu", self.language))
+        self.fetch_gmail_action.setText(text("gm_action", self.language))
+        self.upload_status_action.setText(text("us_action", self.language))
         self.hygiene_action.setText(text("hy_action", self.language))
         self.reports_action.setText(text("open_reports_folder", self.language))
         self.settings_menu.setTitle(text("settings_menu", self.language))
@@ -310,6 +331,80 @@ class MainWindow(QMainWindow):
         QMessageBox.warning(self, text("action_error_title", self.language), text("period_invalid", self.language))
         return None
 
+    def _gmail_ready(self) -> bool:
+        """True when the Gmail sender and App Password are set; otherwise tells the operator where to enter them."""
+        sender, password = gmail_credentials()
+        if sender and password:
+            return True
+        QMessageBox.warning(self, text("gm_title", self.language), text("needs_gmail", self.language))
+        return False
+
+    def _show_upload_status(self) -> None:
+        period = self._valid_period()
+        if period is None:
+            return
+
+        def scan() -> intake_status.UploadStatusReport:
+            return intake_status.scan_intake_status(period)
+
+        def complete(report: object) -> None:
+            self._set_busy(False)
+            self.status_bar.showMessage(text("ready", self.language))
+            sender, password = gmail_credentials()
+            dialog = UploadStatusDialog(
+                cast("intake_status.UploadStatusReport", report), self.language, bool(sender and password), self
+            )
+            dialog.exec()
+            if dialog.send_requested:
+                self._send_reminders(period)
+
+        self._run_worker(text("us_running", self.language), scan, complete)
+
+    def _send_reminders(self, period: str) -> None:
+        def send() -> send_reminders.ReminderResult:
+            return send_reminders.send_batch_reminders(period)
+
+        def complete(result: object) -> None:
+            self._set_busy(False)
+            self.status_bar.showMessage(text("ready", self.language))
+            sent = cast("send_reminders.ReminderResult", result)
+            message = text("us_sent", self.language, sent=sent.sent, skipped=sent.skipped)
+            if sent.failed:
+                details = "\n".join(f"{client}: {why}" for client, why in sent.failed)
+                message += text("us_failed", self.language, count=len(sent.failed), details=details)
+            QMessageBox.information(self, text("us_send_title", self.language), message)
+
+        self._run_worker(text("us_sending", self.language), send, complete)
+
+    def _fetch_from_gmail(self) -> None:
+        period = self._valid_period()
+        if period is None or not self._gmail_ready():
+            return
+        box = QMessageBox(
+            QMessageBox.Icon.Question, text("gm_title", self.language), text("gm_confirm", self.language, period=period),
+            QMessageBox.StandardButton.Ok | QMessageBox.StandardButton.Cancel, self,
+        )
+        include_read = QCheckBox(text("gm_include_read", self.language))
+        box.setCheckBox(include_read)
+        if box.exec() != QMessageBox.StandardButton.Ok:
+            return
+        unread_only = not include_read.isChecked()
+
+        def fetch() -> fetch_gmail_attachments.FetchResult:
+            return fetch_gmail_attachments.fetch_attachments_and_approvals(period, unread_only=unread_only)
+
+        def complete(result: object) -> None:
+            self._set_busy(False)
+            self.status_bar.showMessage(text("ready", self.language))
+            dialog = GmailFetchResultDialog(
+                cast("fetch_gmail_attachments.FetchResult", result), self.language, not self.missing_settings, self
+            )
+            dialog.exec()
+            if dialog.process_requested:
+                self._process_bills()
+
+        self._run_worker(text("gm_running", self.language), fetch, complete)
+
     def _check_gst_errors(self) -> None:
         period = self._valid_period()
         if period is None:
@@ -361,6 +456,8 @@ class MainWindow(QMainWindow):
             button.setEnabled(enabled)
         self.exceptions_button.setEnabled(not self._busy)  # held bills need no API keys
         self.hygiene_action.setEnabled(not self._busy)  # checks local files only
+        self.upload_status_action.setEnabled(not self._busy)
+        self.fetch_gmail_action.setEnabled(not self._busy)  # asks for the Gmail settings itself
 
     def _open_settings(self) -> None:
         dialog = SettingsDialog(self.language, self)

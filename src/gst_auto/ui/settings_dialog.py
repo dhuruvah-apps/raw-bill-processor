@@ -22,6 +22,7 @@ SETTINGS_FIELDS = [
     ("GMAIL_SENDER", "gmail_sender", False),
     ("GMAIL_APP_PASSWORD", "gmail_app_password", True),
     ("PARTNER_ALERT_EMAILS", "partner_alert_emails", False),
+    ("PRACTICE_NAME", "practice_name", False),
 ]
 
 

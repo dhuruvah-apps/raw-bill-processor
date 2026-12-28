@@ -433,3 +433,121 @@ def test_mark_gstr3b_client_approved_appends_to_log_without_summary_or_draft(wor
     assert len(read_rows(log_path)) == 2
     assert log_path.read_text(encoding="utf-8").count("timestamp") == 1  # header written once
     assert not (workspace.reports / PERIOD / "09_GSTR3B" / f"gstr3b_challan_summary_{PERIOD}.csv").exists()
+
+
+# ---------- reminder plan and failed sends ----------
+def test_the_plan_says_who_would_be_emailed_and_why_others_would_not(workspace: Workspace) -> None:
+    pending_csv(workspace, [pending_row("C001", "c1@example.com"), pending_row("C002", "not-an-email"),
+                            pending_row("C003", "c3@example.com")])
+    write_csv(workspace.reports / PERIOD / "notifications" / f"sent_reminders_log_{PERIOD}.csv",
+              [{"timestamp": "t", "client_code": "C003", "gstin": "GSTINC003", "client_email": "c3@example.com",
+                "status": "SENT"}])
+
+    plan = reminders.plan_reminders(PERIOD)
+
+    assert [(t.code, t.email, t.action) for t in plan] == [
+        ("C001", "c1@example.com", reminders.SEND), ("C002", "not-an-email", reminders.NO_EMAIL),
+        ("C003", "c3@example.com", reminders.ALREADY_SENT)]
+
+
+def test_the_plan_needs_the_pending_list(workspace: Workspace) -> None:
+    with pytest.raises(FileNotFoundError, match=r"pending_reminders_11-2026\.csv"):
+        reminders.plan_reminders(PERIOD)
+
+
+class FakeSmtp:
+    def __init__(self, refuse: set[str]) -> None:
+        self.refuse = refuse
+        self.sent: list[EmailMessage] = []
+        self.closed = False
+
+    def send_message(self, msg: EmailMessage) -> None:
+        if msg["To"] in self.refuse:
+            raise smtplib.SMTPException("mailbox full")
+        self.sent.append(msg)
+
+    def quit(self) -> None:
+        self.closed = True
+
+
+def test_a_failed_email_is_reported_and_does_not_stop_the_rest(
+    workspace: Workspace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pending_csv(workspace, [pending_row(c, f"{c.lower()}@example.com") for c in ("C001", "C002", "C003")])
+    monkeypatch.setenv("GMAIL_SENDER", "firm@example.com")
+    monkeypatch.setenv("GMAIL_APP_PASSWORD", "pw")
+    monkeypatch.setenv("PRACTICE_NAME", "Dhuruvah & Co")
+    server = FakeSmtp(refuse={"c002@example.com"})
+    monkeypatch.setattr(reminders, "open_smtp", lambda _sender, _password: server)
+    monkeypatch.setattr(reminders, "DELAY_SECONDS", 0)
+
+    result = reminders.send_batch_reminders(PERIOD)
+
+    assert (result.sent, result.skipped, result.failed) == (2, 0, [("C002 - Client C002", "mailbox full")])
+    assert [m["To"] for m in server.sent] == ["c001@example.com", "c003@example.com"]
+    assert server.sent[0]["From"] == "Dhuruvah & Co <firm@example.com>"
+    assert server.closed
+    log = read_rows(workspace.reports / PERIOD / "notifications" / f"sent_reminders_log_{PERIOD}.csv")
+    assert [row["client_code"] for row in log] == ["C001", "C003"]  # the failed one is retried next time
+
+
+# ---------- fetching bills from Gmail ----------
+class FakeMailbox:
+    def __init__(self, messages: list[EmailMessage]) -> None:
+        self.messages = {str(i + 1).encode(): m.as_bytes() for i, m in enumerate(messages)}
+        self.fetched_as: list[str] = []
+        self.logged_out = False
+
+    def select(self, _folder: str) -> tuple[str, list[bytes]]:
+        return "OK", [b"1"]
+
+    def search(self, _charset: None, _criteria: str) -> tuple[str, list[bytes]]:
+        return "OK", [b" ".join(self.messages)]
+
+    def fetch(self, number: bytes, parts: str) -> tuple[str, list[Any]]:
+        self.fetched_as.append(parts)
+        return "OK", [(b"1 (BODY[] {10}", self.messages[number]), b")"]
+
+    def logout(self) -> None:
+        self.logged_out = True
+
+
+def bill_email(sender: str, subject: str, message_id: str) -> EmailMessage:
+    msg = EmailMessage()
+    msg["From"], msg["Subject"], msg["Message-ID"] = sender, subject, message_id
+    msg.set_content("Please find the bills.")
+    msg.add_attachment(b"%PDF bill", maintype="application", subtype="pdf", filename="sales.pdf")
+    return msg
+
+
+def test_fetch_files_each_clients_bills_and_lists_the_senders_it_could_not_match(
+    workspace: Workspace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    workspace.bind(gmail)
+    workspace.write_master(workspace.client)
+    monkeypatch.setenv("GMAIL_SENDER", "firm@example.com")
+    monkeypatch.setenv("GMAIL_APP_PASSWORD", "pw")
+    mailbox = FakeMailbox([
+        bill_email("demo@example.com", f"Bills for {PERIOD}", "<m1@x>"),
+        bill_email("stranger@example.com", "Invoices", "<m2@x>"),
+    ])
+    monkeypatch.setattr(gmail, "open_imap", lambda _sender, _password: mailbox)
+
+    result = gmail.fetch_attachments_and_approvals(PERIOD)
+
+    assert (result.saved_files, result.clients, result.approvals) == (1, ["C999"], 0)
+    assert result.unmatched == [gmail.UnmatchedEmail("stranger@example.com", "Invoices", 1)]
+    assert (workspace.period_dir(workspace.client, PERIOD) / "01_Raw_Uploads" / "sales.pdf").read_bytes() == b"%PDF bill"
+    assert set(mailbox.fetched_as) == {"(BODY.PEEK[])"}  # reading must not mark anyone's email as read
+    assert mailbox.logged_out
+
+    again = gmail.fetch_attachments_and_approvals(PERIOD)
+    assert again.saved_files == 0  # the email already filed is not saved twice
+
+
+def test_fetch_needs_the_gmail_settings(workspace: Workspace) -> None:
+    workspace.bind(gmail)
+    workspace.write_master(workspace.client)
+
+    with pytest.raises(RuntimeError, match="GMAIL_SENDER"):
+        gmail.fetch_attachments_and_approvals(PERIOD)

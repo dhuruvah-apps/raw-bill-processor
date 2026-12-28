@@ -175,6 +175,44 @@ def test_missing_master_raises(workspace: Workspace) -> None:
         intake_status.scan_intake_status(PERIOD)
 
 
+def test_the_report_gives_each_client_and_the_ones_to_chase(ist: ModuleType, workspace: Workspace) -> None:
+    workspace.write_master(CLIENTS["pending"], CLIENTS["ready"])
+    folders(workspace, CLIENTS["pending"])
+    _, archive, _ = folders(workspace, CLIENTS["ready"])
+    (archive / "sales.csv").write_text("x", encoding="utf-8")
+    (archive.parent / "canonical_ready.csv").write_text("record_hash\nh1\nh2\n", encoding="utf-8")
+
+    report = intake_status.scan_intake_status(PERIOD)
+
+    assert [(c.code, c.status, c.files, c.clean) for c in report.clients] == [
+        ("C001", intake_status.PENDING_UPLOAD, 0, 0), ("C004", intake_status.READY, 1, 2)]
+    assert [c.email for c in report.pending] == ["c001@example.com"]
+    assert report.reminders_file == pending_csv(workspace)
+
+
+def test_the_report_has_no_reminder_list_when_everyone_uploaded(ist: ModuleType, workspace: Workspace) -> None:
+    workspace.write_master(CLIENTS["ready"])
+    _, archive, _ = folders(workspace, CLIENTS["ready"])
+    (archive / "sales.csv").write_text("x", encoding="utf-8")
+
+    report = intake_status.scan_intake_status(PERIOD)
+
+    assert report.pending == []
+    assert report.reminders_file is None
+
+
+def test_a_period_in_the_next_financial_year_looks_in_its_own_folders(ist: ModuleType, workspace: Workspace) -> None:
+    client = CLIENTS["ready"]
+    workspace.write_master(client)
+    folder = workspace.period_dir(client, period="04-2027", fy="2027-28") / "02_Processed" / "raw_archive"
+    folder.mkdir(parents=True)
+    (folder / "sales.csv").write_text("x", encoding="utf-8")
+
+    report = intake_status.scan_intake_status("04-2027")
+
+    assert [(c.status, c.files) for c in report.clients] == [(intake_status.READY, 1)]
+
+
 def test_count_helpers(tmp_path: Path) -> None:
     (tmp_path / "a.csv").write_text("h\n1\n2\n", encoding="utf-8")
     (tmp_path / ".hidden").write_text("x", encoding="utf-8")
