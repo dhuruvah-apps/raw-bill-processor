@@ -17,29 +17,6 @@ from gst_auto.core.log_config import setup_logging
 from gst_auto.core.mail import SMTP_HOST, SMTP_PORT, practice_name
 from gst_auto.core.workspace import ENV_FILE
 
-# Force IPv4 (AF_INET) so Indian mobile hotspots don't hang on IPv6 routes
-_orig_getaddrinfo = socket.getaddrinfo
-_AddrInfo = list[
-    tuple[Literal[socket.AddressFamily.AF_INET], socket.SocketKind, int, str, tuple[str, int]]
-    | tuple[
-        Literal[socket.AddressFamily.AF_INET6],
-        socket.SocketKind,
-        int,
-        str,
-        tuple[str, int, int, int] | tuple[int, bytes],
-    ]
-]
-def _ipv4_only_getaddrinfo(
-    host: bytes | str | None,
-    port: bytes | str | int | None,
-    family: int = 0,
-    type: int = 0,
-    proto: int = 0,
-    flags: int = 0,
-) -> _AddrInfo:
-    return _orig_getaddrinfo(host, port, socket.AF_INET, type, proto, flags)
-socket.getaddrinfo = _ipv4_only_getaddrinfo
-
 DEFAULT_PERIOD = "11-2026"
 VENDOR_MASTER_CSV = data_paths.data_file("vendor_master.csv")
 CLIENT_MASTER_CSV = data_paths.data_file("client_master.csv")

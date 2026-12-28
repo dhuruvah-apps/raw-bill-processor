@@ -454,7 +454,7 @@ HTML_CONTENT = """
 
 <h2>5. Non-Functional &amp; Operational Controls</h2>
 <ul>
-  <li><b>Network Resilience on Indian Mobile Hotspots:</b> Email modules (<code>fetch_gmail_attachments.py</code>) override <code>socket.getaddrinfo</code> to force IPv4 (<code>socket.AF_INET</code>) and enforce 15-second timeouts so broken carrier IPv6 routes never hang morning runs.</li>
+  <li><b>Network Resilience on Indian Mobile Hotspots:</b> At start-up the GUI and the <code>intake</code> command call <code>core.network.force_ipv4()</code>, which makes <code>socket.getaddrinfo</code> resolve to IPv4 only (<code>socket.AF_INET</code>) for every connection (Gmail, Gemini), and the Gmail connections use 20-second timeouts, so broken carrier IPv6 routes never hang morning runs.</li>
   <li><b>API Rate-Limit Pacing:</b> Gemini Vision API requests pace at <code>6.0s</code> intervals (<code>~10 RPM</code>) with exponential backoff retries on HTTP <code>429</code>, staying well within Google AI Studio free-tier quotas.</li>
   <li><b>Unattended Windows Task Scheduler &amp; Power Management:</b> Task <code>GST_Phase1_Daily_Intake</code> runs <code>setup_and_run_phase1.ps1 -Auto</code> daily at <code>09:00 AM</code> with <code>WakeToRun</code>, <code>StartWhenAvailable</code> (boot catch-up), and <code>RTCWAKE</code> enabled on AC/DC power plans.</li>
   <li><b>Crash-Safe Execution &amp; Desktop Telemetry:</b> PowerShell steps wrap Python invocations with exit-code traps logged to <code>phase1_schedule.log</code> and emit a native Windows Action Center toast summary upon completion.</li>

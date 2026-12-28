@@ -4,6 +4,7 @@ import sys
 
 from gst_auto import __version__
 from gst_auto.core.bootstrap import ensure_workspace_files
+from gst_auto.core.network import force_ipv4
 from gst_auto.core.secrets import load_phase_secrets
 
 # command -> (module with a main() function, one-line description)
@@ -41,6 +42,7 @@ def main(argv: list[str] | None = None) -> int:
 
     ensure_workspace_files()
     if command == "intake":
+        force_ipv4()
         load_phase_secrets()
     module = importlib.import_module(COMMANDS[command][0])
     sys.argv = [command, *rest]  # modules read sys.argv; argv[0] also names the log folder
