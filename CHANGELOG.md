@@ -9,6 +9,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Added
 
+- Bump version to 1.3.2 and update changelog
 - Refactor ZIP creation process to use .NET compression libraries
 
 ## [1.3.1] - 2026-12-28
