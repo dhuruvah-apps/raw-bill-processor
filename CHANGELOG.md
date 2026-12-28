@@ -5,10 +5,12 @@ by [git-cliff](https://git-cliff.org); do not edit it by hand.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
-## [2.1.1] - 2026-12-28
+## [3.0.0] - 2026-12-28
 
 ### Added
 
+- Add Practice Overview functionality and translations
+- Bump version to 2.1.1 and update changelog
 - Implement force IPv4 resolution for improved network reliability on mobile hotspots
 
 ## [2.1.0] - 2026-12-28
@@ -137,7 +139,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - **tally-export:** Implement Tally Prime XML export functionality
 - **tally-xml:** Build Tally XML structure for vouchers
 
-[2.1.1]: https://github.com/jaganathanb/raw-bill-processor/compare/v2.1.0...v2.1.1
+[3.0.0]: https://github.com/jaganathanb/raw-bill-processor/compare/v2.1.0...v3.0.0
 [2.1.0]: https://github.com/jaganathanb/raw-bill-processor/compare/v2.0.0...v2.1.0
 [2.0.0]: https://github.com/jaganathanb/raw-bill-processor/compare/v1.3.2...v2.0.0
 [1.3.2]: https://github.com/jaganathanb/raw-bill-processor/compare/v1.3.1...v1.3.2
