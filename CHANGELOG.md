@@ -5,10 +5,17 @@ by [git-cliff](https://git-cliff.org); do not edit it by hand.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [1.3.2] - 2026-12-28
+
+### Added
+
+- Refactor ZIP creation process to use .NET compression libraries
+
 ## [1.3.1] - 2026-12-28
 
 ### Added
 
+- Bump version to 1.3.1 and update changelog
 - Implement code signing process and update documentation
 
 ## [1.3.0] - 2026-12-28
@@ -77,6 +84,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - **secrets:** Implement Phase secrets loading and configuration
 - **tally-export:** Implement Tally Prime XML export functionality
 
+[1.3.2]: https://github.com/jaganathanb/raw-bill-processor/compare/v1.3.1...v1.3.2
 [1.3.1]: https://github.com/jaganathanb/raw-bill-processor/compare/v1.3.0...v1.3.1
 [1.3.0]: https://github.com/jaganathanb/raw-bill-processor/compare/v1.0.0...v1.3.0
 [1.0.0]: https://github.com/jaganathanb/raw-bill-processor/compare/v0.5.5...v1.0.0
