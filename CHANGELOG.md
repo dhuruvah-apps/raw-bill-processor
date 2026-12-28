@@ -5,6 +5,35 @@ by [git-cliff](https://git-cliff.org); do not edit it by hand.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [2.0.0] - 2026-12-28
+
+### Added
+
+- **Compliance menu** in the main window, with four tools for the selected period:
+  - **GST error check**: checks the approved bills of every client against the GST rules and lists what is wrong, with a report file for the details.
+  - **Upload status**: shows which clients have not uploaded their bills, and emails them a reminder after you have seen who will receive it.
+  - **Fetch bills from Gmail**: saves the bill attachments from your inbox into each client's folder, can start processing them right away, and lists mail from senders that match no client.
+  - **Filing tracker**: shows every client's GSTR-1 and GSTR-3B with due date and status, records the ARN once a return is filed, keeps GST notices with their reply deadline and reply, and emails the partners about urgent notices after you confirm.
+- `PRACTICE_NAME` setting: the practice name used in the reminder and alert emails.
+
+### Changed
+
+- **The Tally export now stops while a period still has held bills or failed files**, and offers to open the Exceptions screen, so a period is never exported with bills missing.
+- **Releases ship the installer (`.msi`) and `SHA256SUMS.txt` only.** The portable ZIP, which duplicated the installer, is no longer published.
+- The filing tracker works for any financial year; it no longer assumes 2026-27.
+- Bills, amounts, line items and the compliance reports are now typed records kept in one `models` package, which makes the review and edit code safer to change.
+
+### Fixed
+
+- **Gmail could not connect.** The fetch and reminder tools used the wrong server name (`gmail.com`); they now use `smtp.gmail.com` and `imap.gmail.com`, with plain-language messages when the sign-in fails.
+- Fetching bills no longer marks your other unread mail as read.
+- The partner notice alert email points to the menu instead of naming a removed command-line option.
+
+### Developer
+
+- `poetry run selftest` runs the program's self-check.
+- `poetry run bump-version` merges hand-written notes from `packaging/release-notes/<version>.md` into the changelog, warns when a release has no entries, and `bump-version changelog` rebuilds the changelog without bumping the version.
+
 ## [1.3.2] - 2026-12-28
 
 ### Added
@@ -85,6 +114,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - **secrets:** Implement Phase secrets loading and configuration
 - **tally-export:** Implement Tally Prime XML export functionality
 
+[2.0.0]: https://github.com/jaganathanb/raw-bill-processor/compare/v1.3.2...v2.0.0
 [1.3.2]: https://github.com/jaganathanb/raw-bill-processor/compare/v1.3.1...v1.3.2
 [1.3.1]: https://github.com/jaganathanb/raw-bill-processor/compare/v1.3.0...v1.3.1
 [1.3.0]: https://github.com/jaganathanb/raw-bill-processor/compare/v1.0.0...v1.3.0

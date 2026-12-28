@@ -140,7 +140,10 @@ To release a new version:
    a GitHub release, with the changelog entry as its notes; see [Releasing](docs/releasing.md). Installed
    copies only upgrade to a higher version, so always bump before tagging.
 
-`CHANGELOG.md` is generated; do not edit it by hand. Preview it any time with `poetry run git-cliff`.
+`CHANGELOG.md` is generated; do not edit it by hand. Preview it any time with `poetry run git-cliff`. If a
+release's commits had no `feat:`/`fix:` prefixes, `bump-version` warns that the release lists nothing: write the
+entries in `packaging\release-notes\X.Y.Z.md` and run `poetry run bump-version changelog`, which merges them
+into the changelog without bumping the version (and on every later bump).
 
 For a customer machine, use the MSI installer. It installs per-user into LocalAppData and adds a Start
 Menu shortcut. The installer does not require administrator privileges.

@@ -7,6 +7,7 @@ import them without a cycle. Everything is importable from here, e.g. ``from gst
 - ``master``: master data sets and the result of importing one
 - ``compliance``: the GST error check, client uploads, and the filing tracker with its notices
 - ``mail``: reminder emails and bills fetched from Gmail
+- ``scoring``: the results of scoring the extraction against correct answers
 
 New dataclasses belong in one of these modules (or a new one here), not in the code that uses them.
 """
@@ -36,15 +37,19 @@ from gst_auto.models.compliance import (
 )
 from gst_auto.models.mail import FetchResult, ReminderResult, ReminderTarget, UnmatchedEmail
 from gst_auto.models.master import Dataset, ImportResult
+from gst_auto.models.scoring import BillScore, ExpectedBill, FieldResult, ScoreReport
 
 __all__ = [
     "Amounts",
     "Bill",
+    "BillScore",
     "ClientChoice",
     "ClientHygiene",
     "ClientUpload",
     "Dataset",
+    "ExpectedBill",
     "FetchResult",
+    "FieldResult",
     "FilingRow",
     "HeldBill",
     "HygieneReport",
@@ -57,6 +62,7 @@ __all__ = [
     "PreparedEdit",
     "ReminderResult",
     "ReminderTarget",
+    "ScoreReport",
     "TaxSplit",
     "TrackerSnapshot",
     "UnmatchedEmail",

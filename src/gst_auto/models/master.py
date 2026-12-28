@@ -21,7 +21,7 @@ class Dataset:
     aliases: dict[str, str]
     hints: dict[str, str]
     clean: Callable[[dict[str, str]], dict[str, str]]
-    defaults: dict[str, str] = field(default_factory=dict)
+    defaults: dict[str, str] = field(default_factory=dict[str, str])
 
     @property
     def path(self) -> Path:
@@ -34,7 +34,7 @@ class ImportResult:
     added: int = 0
     updated: int = 0
     unchanged: int = 0
-    skipped: list[tuple[int, str]] = field(default_factory=list)
+    skipped: list[tuple[int, str]] = field(default_factory=list[tuple[int, str]])
     backup: Path | None = None
 
     @property

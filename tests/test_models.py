@@ -1,10 +1,13 @@
 """Tests for the typed bill records and how they read and write CSV rows."""
 from __future__ import annotations
 
+import ast
 import json
+from pathlib import Path
 
 import pytest
 
+from gst_auto import models
 from gst_auto.models import Amounts, Bill, LineItem, as_number, as_text, parse_items
 from gst_auto.pipeline import intake
 from tests.sample_clients import held_row
@@ -47,3 +50,46 @@ def test_the_bill_to_row_leaves_out_what_is_never_stored() -> None:
     assert bill.discount == 100.0
     assert "discount" not in bill.to_row()
     assert bill.to_row(["seller_gstin", "no_such_column"]) == {"seller_gstin": "27AAPFU0939F1ZV", "no_such_column": ""}
+
+
+PACKAGE = Path(models.__file__).parent.parent
+
+
+def _python_files(folder: Path) -> list[Path]:
+    return sorted(path for path in folder.rglob("*.py") if "__pycache__" not in path.parts)
+
+
+def _is_dataclass(node: ast.ClassDef) -> bool:
+    for decorator in node.decorator_list:
+        target = decorator.func if isinstance(decorator, ast.Call) else decorator
+        if (isinstance(target, ast.Name) and target.id == "dataclass") or (
+            isinstance(target, ast.Attribute) and target.attr == "dataclass"
+        ):
+            return True
+    return False
+
+
+def test_dataclasses_are_defined_only_in_the_models_package() -> None:
+    models_folder = Path(models.__file__).parent
+    misplaced = [
+        f"{path.relative_to(PACKAGE)}: {node.name}"
+        for path in _python_files(PACKAGE)
+        if models_folder not in path.parents
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+        if isinstance(node, ast.ClassDef) and _is_dataclass(node)
+    ]
+
+    assert misplaced == [], "move these dataclasses into gst_auto/models/"
+
+
+def test_models_do_not_depend_on_the_code_that_uses_them() -> None:
+    forbidden = ("gst_auto.pipeline", "gst_auto.ui", "gst_auto.notify")
+    imported: list[str] = []
+    for path in _python_files(Path(models.__file__).parent):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.ImportFrom) and node.module:
+                imported.append(node.module)
+            elif isinstance(node, ast.Import):
+                imported.extend(alias.name for alias in node.names)
+
+    assert [name for name in imported if name.startswith(forbidden)] == []

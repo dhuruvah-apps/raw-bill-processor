@@ -30,6 +30,7 @@ gst-gui = "gst_auto.gui:main"
 selftest = "gst_auto.selftest:main"
 bump-version = "gst_auto.devtools.bump_version:main"
 build-app = "gst_auto.devtools.build_app:main"
+score-extraction = "gst_auto.devtools.score_extraction:main"
 docs-serve = "gst_auto.devtools.docs:serve"
 docs-build = "gst_auto.devtools.docs:build"
 

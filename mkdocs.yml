@@ -47,6 +47,7 @@ nav:
       - Code signing policy: code-signing-policy.md
   - Developer guide:
       - Releasing: releasing.md
+      - Extraction accuracy: extraction-accuracy.md
       - Documentation: contributing-docs.md
       - API reference: reference.md
   - Changelog: changelog.md
