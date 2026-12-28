@@ -5,10 +5,17 @@ by [git-cliff](https://git-cliff.org); do not edit it by hand.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [1.3.1] - 2026-12-28
+
+### Added
+
+- Implement code signing process and update documentation
+
 ## [1.3.0] - 2026-12-28
 
 ### Added
 
+- Bump version to 1.3.0 and update changelog
 - Add GitHub Actions workflow for automated release process
 - Bump version to 1.2.0 and update changelog
 - Implement Gmail fetching and upload status dialogs
@@ -70,6 +77,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - **secrets:** Implement Phase secrets loading and configuration
 - **tally-export:** Implement Tally Prime XML export functionality
 
+[1.3.1]: https://github.com/jaganathanb/raw-bill-processor/compare/v1.3.0...v1.3.1
 [1.3.0]: https://github.com/jaganathanb/raw-bill-processor/compare/v1.0.0...v1.3.0
 [1.0.0]: https://github.com/jaganathanb/raw-bill-processor/compare/v0.5.5...v1.0.0
 [0.5.5]: https://github.com/jaganathanb/raw-bill-processor/compare/v0.5.0...v0.5.5
