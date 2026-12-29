@@ -41,6 +41,22 @@ def hygiene_of(**overrides: str | float) -> str:
     return hygiene.run_row_hygiene(row, MAX_DATE)
 
 
+def test_a_sale_must_have_the_hsn_digits_the_clients_turnover_needs() -> None:
+    def errors(minimum: int | None, prefixes: tuple[str, ...] = (), **overrides: str | float) -> list[str]:
+        row = pd.Series(canon_row(**overrides))
+        found = hygiene.run_row_hygiene(row, MAX_DATE, minimum, prefixes)
+        return found.split("; ") if found else []
+
+    assert errors(4) == [] and errors(None) == []
+    assert errors(6)[0].startswith("HSN_RULE(the HSN/SAC code 8471 has 4 digits, but this client's turnover needs at least 6)")
+    assert errors(6, hsn_sac="847130") == [] and errors(6, hsn_sac="84713010") == []
+    assert errors(4, ("2710",), hsn_sac="271012")[0].startswith("HSN_RULE(the HSN code 271012 must have 8 digits")
+    # purchases are not reported in Table 12, so only the usual 4, 6 or 8 digits apply to them
+    assert errors(6, supply_direction="PURCHASE", counterparty_gstin=CLIENT_GSTIN, pos_state_code="33",
+                  cgst=90.0, sgst=90.0, igst=0.0) == []
+    assert errors(6, hsn_sac="12345")[0].startswith("INVALID_HSN_LENGTH")  # a wrong length is reported once
+
+
 # ---------- verify_gstin_checksum ----------
 @pytest.mark.parametrize("gstin", [CLIENT_GSTIN, VENDOR_GSTIN, " 27aapfu0939f1zv "])
 def test_checksum_accepts_valid_gstin(gstin: str) -> None:

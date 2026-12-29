@@ -72,6 +72,8 @@ def next_step_text(client: Gstr1Client, language: str) -> str:
         reasons.append(text("g1_block_notes", language, count=len(client.unplaced_notes)))
     elif client.problem:
         reasons.append(text("g1_block_file", language, reason=client.problem))
+    if client.band_missing:
+        reasons.append(text("g1_block_band", language))
     return "; ".join(reasons)
 
 

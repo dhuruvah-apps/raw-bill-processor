@@ -7,9 +7,9 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-from gst_auto.core import workspace
+from gst_auto.core import hsn_rules, workspace
 
-CLIENT_MASTER_HEADER = "client_code,legal_name,gstin,filing_frequency,client_email,client_whatsapp"
+CLIENT_MASTER_HEADER = "client_code,legal_name,gstin,filing_frequency,client_email,client_whatsapp,turnover_band"
 VENDOR_MASTER_HEADER = "supplier_gstin,supplier_name,supplier_email"
 
 ENV_TEMPLATE = """\
@@ -73,6 +73,7 @@ def ensure_workspace_files() -> list[Path]:
     starter_files = (
         (workspace.DATA_DIR / "client_master.csv", CLIENT_MASTER_HEADER + "\n"),
         (workspace.DATA_DIR / "vendor_master.csv", VENDOR_MASTER_HEADER + "\n"),
+        (workspace.DATA_DIR / "hsn_eight_digit_prefixes.csv", hsn_rules.EIGHT_DIGIT_HEADER + "\n"),
         (workspace.ENV_FILE, ENV_TEMPLATE),
         (workspace.WORKSPACE / "LICENSE.txt", _license_text()),
     )

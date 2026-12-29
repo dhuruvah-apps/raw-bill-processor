@@ -10,7 +10,7 @@ import pytest
 from openpyxl import load_workbook
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor
-from PySide6.QtWidgets import QApplication, QDialog, QInputDialog, QLineEdit, QMessageBox, QTableWidget
+from PySide6.QtWidgets import QApplication, QComboBox, QDialog, QInputDialog, QLineEdit, QMessageBox, QTableWidget
 
 from gst_auto.core import exceptions_util
 from gst_auto.core.secrets import missing_required_secrets
@@ -1035,6 +1035,24 @@ def test_manage_dialog_lists_searches_and_edits_records(
     assert app is not None
 
 
+def test_the_turnover_band_is_chosen_from_a_list_and_saved(workspace: Workspace, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    app = QApplication.instance() or QApplication([])
+    workspace.write_master({**DEMO_CLIENT, "turnover_band": ""})
+    record = master_data.list_records(master_data.CLIENTS)[0]
+
+    form = RecordDialog(master_data.CLIENTS, "en", record)
+    band = form.inputs["turnover_band"]
+
+    assert isinstance(band, QComboBox)
+    assert [band.itemText(i) for i in range(band.count())] == ["", "Up to 1.5 crore", "1.5 to 5 crore", "Above 5 crore"]
+    assert band.currentText() == ""  # not set yet
+    band.setCurrentText("Above 5 crore")
+    form.accept()
+    assert master_data.list_records(master_data.CLIENTS)[0]["turnover_band"] == "Above 5 crore"
+    assert RecordDialog(master_data.CLIENTS, "ta").windowTitle() and app is not None
+
+
 # ---------- practice overview ----------
 def _client_row(
     code: str, name: str, priority: str, action: str, folder: Path, count: int = 0, *, held: int = 0,
@@ -1410,6 +1428,13 @@ def test_a_sales_file_that_cannot_be_read_is_explained_on_the_screen(tmp_path: P
     client = _g1_client("C1", "Broken Ltd", gstr1_builder.BLOCKED, tmp_path, problem="ValueError: bad date")
 
     assert next_step_text(client, "en") == "The sales file cannot be read: ValueError: bad date"
+
+
+def test_a_client_without_a_turnover_band_is_told_where_to_set_it(tmp_path: Path) -> None:
+    client = replace(_g1_client("C1", "No Band Ltd", gstr1_builder.BLOCKED, tmp_path), band_missing=True)
+
+    assert next_step_text(client, "en") == "Set the client's turnover band in Master Data > Manage Clients"
+    assert "விற்றுமுதல்" in next_step_text(client, "ta")
 
 
 def test_only_the_status_cell_is_shaded_and_the_screen_follows_the_language(tmp_path: Path) -> None:

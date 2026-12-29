@@ -23,7 +23,9 @@ DUMMY_CLIENT: dict[str, str] = {
     "filing_frequency": "Monthly",
     "client_email": "demo.client@example.com",
     "client_whatsapp": "919840099999",
+    "turnover_band": "Up to 1.5 crore",
 }
+
 
 def make_valid_gstin(prefix14: str) -> str:
     prefix14 = prefix14.strip().upper()[:14]
@@ -44,7 +46,9 @@ TN_VENDOR_MISSING = make_valid_gstin("33AABCU3333J1Z")  # Intentionally omitted 
 DUMMY_VENDORS = {TN_VENDOR_1, MH_VENDOR_2, TN_VENDOR_MISSING}
 
 def ensure_dummy_in_master() -> None:
-    fieldnames = ["client_code", "legal_name", "gstin", "filing_frequency", "client_email", "client_whatsapp"]
+    fieldnames = [
+        "client_code", "legal_name", "gstin", "filing_frequency", "client_email", "client_whatsapp", "turnover_band",
+    ]
     rows: list[dict[str, str]] = []
     if MASTER_CSV.exists():
         with open(MASTER_CSV, encoding="utf-8-sig") as f:

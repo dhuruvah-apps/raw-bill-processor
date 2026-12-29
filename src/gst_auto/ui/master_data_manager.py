@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from gst_auto.core import turnover
 from gst_auto.pipeline import master_data, setup_clients
 from gst_auto.ui.translations import text
 
@@ -58,6 +59,10 @@ class RecordDialog(QDialog):
                 widget = QComboBox()
                 widget.addItems(["Monthly", "Quarterly"])
                 widget.setCurrentText(value or "Monthly")
+            elif column == "turnover_band":
+                widget = QComboBox()
+                widget.addItems(["", *turnover.BANDS])  # blank: not set yet
+                widget.setCurrentText(value)
             else:
                 widget = QLineEdit(value)
                 widget.setPlaceholderText(dataset.hints.get(column, ""))

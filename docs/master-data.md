@@ -43,6 +43,17 @@ GSTIN and phone columns are set to text so Excel does not turn them into numbers
 | `filing_frequency` | No | `Monthly` or `Quarterly` (blank means Monthly) |
 | `client_email` | No | Used for reminders |
 | `client_whatsapp` | No | Digits with country code. Example `919840099999` |
+| `turnover_band` | For GSTR-1 | Turnover of the whole PAN in the **previous financial year**: `Up to 1.5 crore`, `1.5 to 5 crore` or `Above 5 crore`. Blank means not set. Common spellings such as `up to 1.5 cr` are accepted; header names `AATO` and `Turnover` map here |
+
+**Turnover band.** It sets the fewest digits an HSN/SAC code needs in GSTR-1 Table 12: **4** up to Rs 5 crore and
+**6** above (more digits are always accepted), and it will also be used for late-fee caps. The app does not know a
+client's turnover, so you set it (Manage Clients has a drop-down). While it is blank, **GSTR-1 cannot be frozen for a
+client that has sales**; a nil return does not need it. When a client crosses Rs 5 crore, change the band from 1 April
+of the next financial year.
+
+**8-digit codes.** `data\hsn_eight_digit_prefixes.csv` lists code prefixes that must always have 8 digits (one
+prefix per row in the first column, `#` for a comment). It is created empty. Your CA can add rows; a sales bill whose
+HSN code starts with a listed prefix but has fewer than 8 digits is reported in the GST error check and blocks GSTR-1.
 
 ### Vendors
 

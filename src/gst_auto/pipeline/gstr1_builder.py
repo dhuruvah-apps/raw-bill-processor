@@ -14,7 +14,8 @@ from typing import TYPE_CHECKING, Any
 
 import pandas as pd
 
-from gst_auto.core import data_paths, periods
+from gst_auto.core import data_paths, hsn_rules, periods, turnover
+from gst_auto.core.hsn_rules import EIGHT_DIGIT_CSV
 from gst_auto.core.periods import financial_year
 from gst_auto.core.workspace import CLIENTS_DIR
 from gst_auto.models import Gstr1Client, Gstr1Overview
@@ -149,11 +150,15 @@ def _client_state(row: dict[str, str], period: str) -> Gstr1Client | None:
     gaps: tuple[SeriesRange, ...] = ()
     earlier = 0
     unplaced: tuple[tuple[str, str], ...] = ()
+    band = turnover.stored_band(row.get("turnover_band", ""))
+    min_digits = turnover.min_hsn_digits(band)
+    eight_digit = hsn_rules.load_eight_digit_prefixes(EIGHT_DIGIT_CSV)
     try:
         _, totals = build_gstr1_payload(
             gstin, period, sales, originals=lambda: note_origin.client_originals(period_dir.parents[1], gstin),
+            min_hsn_digits=min_digits, eight_digit_prefixes=eight_digit,
         )
-        docs = read_documents(sales, gstin, period)
+        docs = read_documents(sales, gstin, period, min_hsn_digits=min_digits, eight_digit_prefixes=eight_digit)
         gaps = tuple(series for series in series_ranges(docs) if series.missing)
         earlier = earlier_dated(docs, period)
     except UnplacedNoteError as exc:  # notes to unregistered buyers that the operator has to answer
@@ -166,11 +171,12 @@ def _client_state(row: dict[str, str], period: str) -> Gstr1Client | None:
     held = exception_review.count_open_for(period_dir)
     flagged = _csv_rows(period_dir / "03_Exceptions" / "hygiene_exceptions.csv")
 
+    band_missing = not band and not sales.empty  # sales cannot be frozen until the HSN rule of the client is known
     if periods.is_quarterly(frequency):
         status = QUARTERLY
     elif latest is not None and latest.get("source_csv_sha256") == _source_hash(sales_csv, sales):
         status = FROZEN
-    elif held or flagged or problem:
+    elif held or flagged or problem or band_missing:
         status = BLOCKED
     elif sales.empty:
         status = NO_SALES
@@ -187,6 +193,7 @@ def _client_state(row: dict[str, str], period: str) -> Gstr1Client | None:
         nil_return=bool(totals["nil_return"]) if totals else False, version=int(latest["version"]) if latest else 0,
         frozen_at=str(latest.get("frozen_at", "")) if latest else "", folder=snap_dir, json_file=json_file,
         review_file=_review_file(json_file), gaps=gaps, earlier_dated=earlier, unplaced_notes=unplaced,
+        turnover_band=band, band_missing=band_missing,
     )
 
 
@@ -212,6 +219,8 @@ def _freeze(state: Gstr1Client, period: str, operator: str, *, nil: bool, gaps_c
     payload, totals = build_gstr1_payload(
         state.gstin, period, sales, nil_source=nil_source, gaps_cancelled=gaps_confirmed,
         originals=lambda: note_origin.client_originals(snap_dir.parents[2], state.gstin),
+        min_hsn_digits=turnover.min_hsn_digits(state.turnover_band),
+        eight_digit_prefixes=hsn_rules.load_eight_digit_prefixes(EIGHT_DIGIT_CSV),
     )
     suffix = "_NIL" if totals["nil_return"] else ""
     stem = f"{state.gstin}_{period.replace('-', '')}{suffix}_v{version}"

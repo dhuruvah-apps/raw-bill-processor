@@ -15,11 +15,12 @@ from datetime import date, datetime
 from typing import TYPE_CHECKING, TypedDict
 
 from gst_auto.core.gstin import VALID_GST_RATES
+from gst_auto.core.hsn_rules import hsn_problem
 from gst_auto.models import Gstr1Doc, Gstr1Line, SeriesRange, as_number, as_text, parse_items
 from gst_auto.pipeline.bill_amounts import item_tax
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping
+    from collections.abc import Callable, Mapping, Sequence
 
     import pandas as pd
 
@@ -356,8 +357,14 @@ def earlier_dated(docs: list[Gstr1Doc], period: str) -> int:
     return sum(datetime.strptime(doc.date, "%d-%m-%Y").date() < first for doc in docs)
 
 
-def read_documents(df: pd.DataFrame, client_gstin: str, period: str = "") -> list[Gstr1Doc]:
-    """The sales as documents. Raises SalesDataError naming every bill that cannot be reported correctly."""
+def read_documents(
+    df: pd.DataFrame, client_gstin: str, period: str = "", *,
+    min_hsn_digits: int | None = None, eight_digit_prefixes: Sequence[str] = (),
+) -> list[Gstr1Doc]:
+    """The sales as documents. Raises SalesDataError naming every bill that cannot be reported correctly.
+
+    `min_hsn_digits` is the fewest digits an HSN/SAC code may have for the client's turnover band, and
+    `eight_digit_prefixes` the codes that must have eight (see ``core/hsn_rules``)."""
     client_state = client_gstin[:2]
     docs: list[Gstr1Doc] = []
     problems: list[str] = []
@@ -388,6 +395,9 @@ def read_documents(df: pd.DataFrame, client_gstin: str, period: str = "") -> lis
         for line in lines:
             if len(line.hsn) not in HSN_LENGTHS:
                 problems.append(f"{shown}: the HSN/SAC code '{line.hsn}' must have 4, 6 or 8 digits")
+                break
+            if rule := hsn_problem(line.hsn, min_hsn_digits, eight_digit_prefixes):
+                problems.append(f"{shown}: {rule}")
                 break
             if line.rate <= 0:
                 problems.append(f"{shown}: has no tax (nil-rated and exempt supplies go in Table 8, which is not built)")
@@ -577,12 +587,14 @@ def note_routes(docs: list[Gstr1Doc], originals: Callable[[], Mapping[str, bool]
 
 def build_gstr1_payload(
     client_gstin: str, period: str, df: pd.DataFrame, nil_source: str = "", *, gaps_cancelled: bool = False,
-    originals: Callable[[], Mapping[str, bool]] | None = None,
+    originals: Callable[[], Mapping[str, bool]] | None = None, min_hsn_digits: int | None = None,
+    eight_digit_prefixes: Sequence[str] = (),
 ) -> tuple[Gstr1Payload, Gstr1Totals]:
     """The GSTR-1 JSON and its totals for the sales in `df`. With `gaps_cancelled`, the numbers missing from a
     document series are reported as cancelled (the operator has confirmed that). `originals` gives, only when a
-    note needs it, the earlier invoices of the client and whether each was a B2CL invoice (see note_against_b2cl)."""
-    docs = read_documents(df, client_gstin, period)
+    note needs it, the earlier invoices of the client and whether each was a B2CL invoice (see note_against_b2cl).
+    `min_hsn_digits` and `eight_digit_prefixes` are the HSN rules of ``read_documents``."""
+    docs = read_documents(df, client_gstin, period, min_hsn_digits=min_hsn_digits, eight_digit_prefixes=eight_digit_prefixes)
     against_b2cl = note_routes(docs, originals)
 
     b2b: defaultdict[str, list[B2BInvoice]] = defaultdict(list)

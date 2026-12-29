@@ -218,6 +218,8 @@ class Gstr1Client:
     gaps: tuple[SeriesRange, ...] = ()  # document series with numbers missing from the data (Table 13)
     earlier_dated: int = 0  # documents dated before the period; they are reported in this period
     unplaced_notes: tuple[tuple[str, str], ...] = ()  # ``(type, number)`` of notes that need an answer (Table 9B)
+    turnover_band: str = ""  # from master data; sets the fewest HSN digits. Blank: not set
+    band_missing: bool = False  # the client has sales but no turnover band, so they cannot be frozen yet
 
     @property
     def tax(self) -> float:

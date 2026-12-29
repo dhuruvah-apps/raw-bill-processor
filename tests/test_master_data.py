@@ -52,8 +52,44 @@ def test_import_csv_maps_headers_and_skips_bad_rows(workspace: Workspace, tmp_pa
             "filing_frequency": "Quarterly",
             "client_email": "a@example.com",
             "client_whatsapp": "919840099999",
+            "turnover_band": "",
         }
     ]
+
+
+def test_import_reads_the_turnover_band_however_it_is_typed_and_refuses_a_wrong_one(
+    workspace: Workspace, tmp_path: Path
+) -> None:
+    source = tmp_path / "clients.csv"
+    source.write_text(
+        "Client Code,Client Name,GST No,AATO\n"
+        f"C001,Kovai Engineering,{GSTIN_A},up to 1.5 cr\n"
+        f"C002,Other Ltd,{GSTIN_B},Above Rs 5 crore\n"
+        f"C003,Odd Ltd,{GSTIN_C},about 3 crore\n",
+        encoding="utf-8",
+    )
+
+    result = master_data.import_master(master_data.CLIENTS, source)
+
+    assert result.added == 2 and [row for row, _ in result.skipped] == [4]
+    assert "turnover_band must be one of" in result.skipped[0][1]
+    saved = {row["client_code"]: row["turnover_band"] for row in _read(workspace.data / "client_master.csv")}
+    assert saved == {"C001": "Up to 1.5 crore", "C002": "Above 5 crore"}
+    assert "turnover_band" in master_data.CLIENTS.columns and "turnover_band" in master_data.CLIENTS.hints
+
+
+def test_a_master_file_without_the_band_column_gets_it_when_a_client_is_saved(workspace: Workspace) -> None:
+    (workspace.data / "client_master.csv").write_text(
+        "client_code,legal_name,gstin,filing_frequency,client_email,client_whatsapp\n"
+        f"C001,Kovai Engineering,{GSTIN_A},Monthly,,\n", encoding="utf-8",
+    )
+
+    master_data.save_record(
+        master_data.CLIENTS, {**DEMO_CLIENT, "gstin": GSTIN_B, "turnover_band": "1.5 to 5 crore"},
+    )
+
+    rows = _read(workspace.data / "client_master.csv")
+    assert [(row["client_code"], row["turnover_band"]) for row in rows] == [("C001", ""), ("C999", "1.5 to 5 crore")]
 
 
 def test_import_merges_updates_and_keeps_existing_data(workspace: Workspace, tmp_path: Path) -> None:

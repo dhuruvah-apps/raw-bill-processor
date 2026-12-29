@@ -19,9 +19,12 @@ DEMO_CLIENT: dict[str, str] = {
     "filing_frequency": "Monthly",
     "client_email": "demo@example.com",
     "client_whatsapp": "919840099999",
+    "turnover_band": "Up to 1.5 crore",
 }
 
-MASTER_COLUMNS = ["client_code", "legal_name", "gstin", "filing_frequency", "client_email", "client_whatsapp"]
+MASTER_COLUMNS = [
+    "client_code", "legal_name", "gstin", "filing_frequency", "client_email", "client_whatsapp", "turnover_band",
+]
 
 SECOND_CLIENT: dict[str, str] = {
     **DEMO_CLIENT, "client_code": "C200", "legal_name": "Second Ltd", "gstin": "27AAPFU0939F1ZV",
@@ -66,6 +69,7 @@ class Workspace:
             "MASTER_CSV": self.data / "client_master.csv",
             "CLIENT_MASTER_CSV": self.data / "client_master.csv",
             "VENDOR_MASTER_CSV": self.data / "vendor_master.csv",
+            "EIGHT_DIGIT_CSV": self.data / "hsn_eight_digit_prefixes.csv",
             "ENV_FILE": self.root / ".env",
         }
 

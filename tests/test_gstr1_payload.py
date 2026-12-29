@@ -344,6 +344,23 @@ def test_bills_dated_before_the_period_are_counted() -> None:
     assert gp.earlier_dated(docs, PERIOD) == 1
 
 
+# ---------- HSN digits by turnover ----------
+def test_the_hsn_digits_the_turnover_needs_are_enforced_in_the_return_itself() -> None:
+    def build_with(minimum: int | None, prefixes: tuple[str, ...] = (), **overrides: object) -> None:
+        gp.build_gstr1_payload(
+            CLIENT, PERIOD, pd.DataFrame([row("INV/26-27/001", **overrides)], columns=COLUMNS), min_hsn_digits=minimum,
+            eight_digit_prefixes=prefixes,
+        )
+
+    build_with(4, hsn_sac="8471", items_json=items_json(item(hsn="8471")))
+    build_with(6, hsn_sac="847130")
+    with pytest.raises(gp.SalesDataError, match=r"INV/26-27/001: the HSN/SAC code 8471 has 4 digits, but this client's turnover needs at least 6"):
+        build_with(6, hsn_sac="8471", items_json=items_json(item(hsn="8471")))
+    with pytest.raises(gp.SalesDataError, match="must have 8 digits"):
+        build_with(4, ("8471",), hsn_sac="847130")
+    build_with(None, hsn_sac="8471", items_json=items_json(item(hsn="8471")))  # no band: the usual 4, 6 or 8 digits
+
+
 # ---------- document numbers and what is refused ----------
 @pytest.mark.parametrize("number", ["INV 001", "INV#001", "INV/2026-27/0000001", "", "INV_1"])
 def test_a_document_number_the_portal_rejects_blocks_every_kind_of_document(number: str) -> None:

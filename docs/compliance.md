@@ -141,7 +141,10 @@ naming the bills, when:
 - line items do not add up to the bill's taxable value or tax within Rs 1, or a line has no GST rate;
 - CGST and SGST on an intra-state bill differ by more than Rs 0.02;
 - a bill has no tax at all (nil-rated and exempt supplies belong in Table 8, which this tool does not build);
-- there is no valid date, or the HSN/SAC code is not 4, 6 or 8 digits;
+- there is no valid date, or the HSN/SAC code is not 4, 6 or 8 digits, or has fewer digits than the client's
+  turnover band needs (4 up to Rs 5 crore, 6 above) or than the 8-digit list asks for (see
+  [Master data](master-data.md#clients)); the same check appears in the **GST error check** before you get here;
+- the client has sales but no **turnover band** in master data: set it in Manage Clients;
 - a credit or debit note to an unregistered buyer in another state cannot be placed (see below).
 
 **Credit and debit notes to unregistered buyers.** Such a note goes to Table 9B under **CDNUR** only when the

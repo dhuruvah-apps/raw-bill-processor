@@ -2,13 +2,15 @@ import calendar
 import csv
 import re
 import sys
+from collections.abc import Sequence
 from datetime import date, datetime
 from pathlib import Path
 
 import pandas as pd
 
-from gst_auto.core import data_paths, report_paths
+from gst_auto.core import data_paths, hsn_rules, report_paths, turnover
 from gst_auto.core.gstin import VALID_GST_RATES, VALID_STATE_CODES, verify_gstin_checksum
+from gst_auto.core.hsn_rules import EIGHT_DIGIT_CSV, hsn_problem
 from gst_auto.core.log_config import setup_logging
 from gst_auto.core.periods import financial_year
 from gst_auto.core.workspace import CLIENTS_DIR
@@ -32,7 +34,9 @@ def period_end_date(period: str) -> date:
     m, y = int(month_str), int(year_str)
     return date(y, m, calendar.monthrange(y, m)[1])
 
-def run_row_hygiene(row: pd.Series, max_inv_date: date) -> str:
+def run_row_hygiene(
+    row: pd.Series, max_inv_date: date, min_hsn_digits: int | None = None, eight_digit_prefixes: Sequence[str] = (),
+) -> str:
     errors: list[str] = []
 
     direction = str(row.get("supply_direction", "")).strip().upper()
@@ -83,6 +87,8 @@ def run_row_hygiene(row: pd.Series, max_inv_date: date) -> str:
 
     if len(hsn) not in {4, 6, 8}:
         errors.append(f"INVALID_HSN_LENGTH('{row.get('hsn_sac', '')}')")
+    elif direction == "SALES" and (rule := hsn_problem(hsn, min_hsn_digits, eight_digit_prefixes)):
+        errors.append(f"HSN_RULE({rule})")
 
     if taxable > 0 and total_tax > 0:
         eff_rate = (total_tax / taxable) * 100.0
@@ -125,11 +131,13 @@ def run_hygiene_for_period(period: str = DEFAULT_PERIOD, *, approved_only: bool 
 
     with open(MASTER_CSV, encoding="utf-8-sig") as f:
         clients = list(csv.DictReader(f))
+    eight_digit = hsn_rules.load_eight_digit_prefixes(EIGHT_DIGIT_CSV)
 
     for client in clients:
         code = client.get("client_code", "").strip().upper()
         name = client.get("legal_name", "").strip()
         gstin = client.get("gstin", "").strip().upper()
+        min_digits = turnover.min_hsn_digits(turnover.stored_band(client.get("turnover_band", "")))
 
         period_dir = BASE_DIR / f"{code}_{gstin}" / financial_year(period) / period
         proc_dir = period_dir / "02_Processed"
@@ -163,7 +171,7 @@ def run_hygiene_for_period(period: str = DEFAULT_PERIOD, *, approved_only: bool 
         for col in ["taxable_value", "cgst", "sgst", "igst", "cess", "grand_total"]:
             df[col] = pd.to_numeric(df[col] if col in df.columns else pd.Series(0, index=df.index), errors="coerce").fillna(0.0)
 
-        df["hygiene_errors"] = df.apply(lambda r: run_row_hygiene(r, max_inv_date), axis=1)
+        df["hygiene_errors"] = df.apply(run_row_hygiene, axis=1, args=(max_inv_date, min_digits, eight_digit))
 
         passed_df = df[df["hygiene_errors"] == ""].drop(columns=["hygiene_errors"])
         flagged_df = df[df["hygiene_errors"] != ""].copy()

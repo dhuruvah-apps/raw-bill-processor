@@ -334,6 +334,62 @@ def test_a_frozen_snapshot_makes_the_filing_tracker_show_gstr1_ready(
     assert gstr1_status() == "READY_SNAPSHOT_FROZEN"
 
 
+# ---------- the client's turnover band ----------
+def test_a_client_with_sales_but_no_turnover_band_cannot_be_frozen_until_it_is_set(
+    books: Books, workspace: Workspace
+) -> None:
+    workspace.write_master({**DEMO_CLIENT, "turnover_band": ""})
+    books.read(bill("S-1"))
+    books.approve("S-1")
+
+    blocked = client(freeze(PERIOD, "C999"))
+
+    assert (blocked.status, blocked.band_missing, blocked.version) == (g1.BLOCKED, True, 0)
+    assert not books.snapshots.exists()
+
+    workspace.write_master({**DEMO_CLIENT, "turnover_band": "Above 5 crore"})  # 8471 has 4 digits: now it is the HSN
+    after = client(g1.prepare_gstr1(PERIOD))
+    assert (after.status, after.band_missing, after.turnover_band) == (g1.BLOCKED, False, "Above 5 crore")
+    assert after.flagged == 1  # the GST error check names the bill
+
+    workspace.write_master({**DEMO_CLIENT, "turnover_band": "Up to 1.5 crore"})
+    assert client(g1.prepare_gstr1(PERIOD)).status == g1.READY
+
+
+def test_a_client_with_no_sales_needs_no_band_for_a_nil_return(books: Books, workspace: Workspace) -> None:
+    workspace.write_master({**DEMO_CLIENT, "turnover_band": ""})
+
+    row = client(g1.prepare_gstr1(PERIOD))
+
+    assert (row.status, row.band_missing) == (g1.NO_SALES, False)
+    assert client(freeze(PERIOD, nil=("C999",))).status == g1.FROZEN
+
+
+def test_the_six_digit_rule_for_a_larger_client_is_reported_in_the_error_check_and_met_by_six_digits(
+    books: Books, workspace: Workspace
+) -> None:
+    workspace.write_master({**DEMO_CLIENT, "turnover_band": "Above 5 crore"})
+    books.read(bill("S-1", hsn_sac="8471"), bill("S-2", hsn_sac="847130"))
+    books.approve("S-1", "S-2")
+
+    row = client(g1.prepare_gstr1(PERIOD))
+
+    assert (row.status, row.flagged) == (g1.BLOCKED, 1)
+    flagged = pd.read_csv(books.processed.parent / "03_Exceptions" / "hygiene_exceptions.csv", dtype=str)
+    assert flagged["invoice_no"].tolist() == ["S-1"]
+    assert "HSN_RULE(the HSN/SAC code 8471 has 4 digits, but this client's turnover needs at least 6)" in flagged["hygiene_errors"].iloc[0]
+
+
+def test_codes_on_the_eight_digit_list_need_eight_digits(books: Books, workspace: Workspace) -> None:
+    (workspace.data / "hsn_eight_digit_prefixes.csv").write_text("prefix,note\n8471,example\n", encoding="utf-8")
+    books.read(bill("S-1", hsn_sac="847130"), bill("S-2", hsn_sac="84713010"))
+    books.approve("S-1", "S-2")
+
+    row = client(g1.prepare_gstr1(PERIOD))
+
+    assert (row.status, row.flagged) == (g1.BLOCKED, 1)  # S-1 has six digits where the list asks for eight
+
+
 # ---------- credit and debit notes to unregistered buyers ----------
 def note(number: str = "CN-1", **overrides: str | float) -> dict[str, str | float]:
     """A credit note of 472 to an unregistered buyer in another state."""

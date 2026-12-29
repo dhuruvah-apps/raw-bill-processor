@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING
 
 import pandas as pd
 
+from gst_auto.core import turnover
 from gst_auto.models import Dataset, ImportResult
 from gst_auto.pipeline.setup_clients import GSTIN_REGEX, sanitize_code
 
@@ -67,6 +68,7 @@ def _clean_client(row: dict[str, str]) -> dict[str, str]:
         "filing_frequency": FREQUENCIES.get(frequency.lower(), ""),
         "client_email": _clean_email(row.get("client_email", "")),
         "client_whatsapp": _digits(row.get("client_whatsapp", "")),
+        "turnover_band": turnover.clean_band(row.get("turnover_band", "")),
     }
 
 
@@ -81,7 +83,7 @@ def _clean_vendor(row: dict[str, str]) -> dict[str, str]:
 CLIENTS = Dataset(
     name="clients",
     filename="client_master.csv",
-    columns=("client_code", "legal_name", "gstin", "filing_frequency", "client_email", "client_whatsapp"),
+    columns=("client_code", "legal_name", "gstin", "filing_frequency", "client_email", "client_whatsapp", "turnover_band"),
     key="gstin",
     required=("client_code", "legal_name", "gstin"),
     aliases={
@@ -95,6 +97,7 @@ CLIENTS = Dataset(
         "whatsapp": "client_whatsapp", "whatsapp_no": "client_whatsapp",
         "whatsapp_number": "client_whatsapp", "mobile": "client_whatsapp",
         "mobile_no": "client_whatsapp", "phone": "client_whatsapp",
+        "turnover": "turnover_band", "aato": "turnover_band", "annual_turnover": "turnover_band",
     },
     hints={
         "client_code": "Short unique code, letters/digits only. Example: C001",
@@ -103,6 +106,10 @@ CLIENTS = Dataset(
         "filing_frequency": "Monthly or Quarterly (blank = Monthly)",
         "client_email": "Optional. Used for reminders.",
         "client_whatsapp": "Optional. Digits with country code. Example: 919840099999",
+        "turnover_band": (
+            "Turnover of the whole PAN in the previous financial year: Up to 1.5 crore, 1.5 to 5 crore or Above "
+            "5 crore. Needed before GSTR-1 can be frozen (it sets the fewest HSN digits)"
+        ),
     },
     clean=_clean_client,
     defaults={"filing_frequency": "Monthly"},
