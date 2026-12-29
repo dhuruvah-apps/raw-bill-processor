@@ -217,6 +217,7 @@ class Gstr1Client:
     review_file: str  # the Excel copy for review, or ""
     gaps: tuple[SeriesRange, ...] = ()  # document series with numbers missing from the data (Table 13)
     earlier_dated: int = 0  # documents dated before the period; they are reported in this period
+    unplaced_notes: tuple[tuple[str, str], ...] = ()  # ``(type, number)`` of notes that need an answer (Table 9B)
 
     @property
     def tax(self) -> float:

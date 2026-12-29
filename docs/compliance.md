@@ -141,7 +141,24 @@ naming the bills, when:
 - line items do not add up to the bill's taxable value or tax within Rs 1, or a line has no GST rate;
 - CGST and SGST on an intra-state bill differ by more than Rs 0.02;
 - a bill has no tax at all (nil-rated and exempt supplies belong in Table 8, which this tool does not build);
-- there is no valid date, or the HSN/SAC code is not 4, 6 or 8 digits.
+- there is no valid date, or the HSN/SAC code is not 4, 6 or 8 digits;
+- a credit or debit note to an unregistered buyer in another state cannot be placed (see below).
+
+**Credit and debit notes to unregistered buyers.** Such a note goes to Table 9B under **CDNUR** only when the
+invoice it corrects was a B2CL invoice (to another state, above Rs 1,00,000); otherwise it adjusts the B2CS figures.
+A note within the client's own state always adjusts B2CS. For a note to another state the tool decides in this
+order:
+
+1. a **credit** note above Rs 1,00,000 must correct an invoice above that, so it goes to CDNUR (a debit note can
+   exceed its invoice, so its value proves nothing);
+2. the operator's answer in **Edit Bill** (*Original invoice above Rs 1,00,000 and to another state?* Yes or No);
+3. the invoice named on the note (read from the bill, or typed in Edit Bill), looked up in the client's own bills of
+   every period.
+
+If none of these decides it, the note **cannot be approved**: the operator is told to edit the bill and answer first.
+A note approved before the question existed blocks the client instead, and **Answer Note Questions...** on the Prepare
+GSTR-1 screen asks the question for each such note (Yes, No, or Cancel to decide later; nothing is saved until all are
+answered). The invoice number and date are not written into the JSON file.
 
 **What goes in the file.** Each GST rate of a bill is its own item, numbered as the portal expects (rate x 100 + 1,
 for example 1801 for 18%). Table 12 is reported in two parts, **hsn_b2b** for sales to registered buyers and

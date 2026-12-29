@@ -129,6 +129,9 @@ class Bill:
     seller_name: str = ""
     buyer_name: str = ""
     discount: float = 0.0  # printed discount; only known while a bill is being read, never stored
+    original_invoice_no: str = ""  # a credit or debit note: the invoice it corrects, as printed on the note
+    original_invoice_date: str = ""
+    against_b2cl: str = ""  # a note to an unregistered buyer: "Y" when the original was a B2CL invoice, "N" when not, "" unknown
 
     @classmethod
     def from_row(cls, row: Mapping[str, object]) -> Bill:
@@ -150,7 +153,8 @@ class Bill:
             items=parse_items(row.get("items_json")), source_file=text("source_file"),
             review_notes=text("review_notes"), seller_gstin=text("seller_gstin"),
             buyer_gstin=text("buyer_gstin"), seller_name=text("seller_name"), buyer_name=text("buyer_name"),
-            discount=as_number(row.get("discount")),
+            discount=as_number(row.get("discount")), original_invoice_no=text("original_invoice_no"),
+            original_invoice_date=text("original_invoice_date"), against_b2cl=text("against_b2cl").upper(),
         )
 
     def to_row(self, columns: Iterable[str] | None = None) -> dict[str, str]:
@@ -168,6 +172,8 @@ class Bill:
             "source_file": self.source_file, "review_notes": self.review_notes,
             "seller_gstin": self.seller_gstin, "buyer_gstin": self.buyer_gstin,
             "seller_name": self.seller_name, "buyer_name": self.buyer_name,
+            "original_invoice_no": self.original_invoice_no, "original_invoice_date": self.original_invoice_date,
+            "against_b2cl": self.against_b2cl,
         }
         return row if columns is None else {column: row.get(column, "") for column in columns}
 

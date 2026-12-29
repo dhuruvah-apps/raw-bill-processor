@@ -19,7 +19,7 @@ from gst_auto.models import Gstr1Doc, Gstr1Line, SeriesRange, as_number, as_text
 from gst_auto.pipeline.bill_amounts import item_tax
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Callable, Mapping
 
     import pandas as pd
 
@@ -57,6 +57,15 @@ UQC_WORDS = {  # what bills write, to the unit code
 
 class SalesDataError(ValueError):
     """The sales file holds bills that cannot go into a GSTR-1. The message names them and says why."""
+
+
+class UnplacedNoteError(SalesDataError):
+    """Credit or debit notes to unregistered buyers in another state, where it is not known whether the invoice each
+    corrects was a B2CL invoice. `notes` holds ``(document type, number)`` for each of them."""
+
+    def __init__(self, message: str, notes: list[tuple[str, str]]) -> None:
+        super().__init__(message)
+        self.notes = notes
 
 
 class ItemDet(TypedDict):
@@ -389,11 +398,58 @@ def read_documents(df: pd.DataFrame, client_gstin: str, period: str = "") -> lis
         txval = sum(line.txval for line in lines)
         total = sum(line.txval + line.iamt + line.camt + line.samt + line.csamt for line in lines)
         value = as_number(row.get("grand_total"))
-        docs.append(Gstr1Doc(vtype, number, date_text, cp_gstin, pos, _money(value if value > 0 else total or txval), inter, tuple(lines)))
+        original = as_text(row.get("original_invoice_no"))
+        against = as_text(row.get("against_b2cl")).upper()[:1]
+        docs.append(Gstr1Doc(
+            vtype, number, date_text, cp_gstin, pos, _money(value if value > 0 else total or txval), inter, tuple(lines),
+            original, against if against in {"Y", "N"} else "",
+        ))
+    _refuse(problems)
+    return docs
+
+
+def _refuse(problems: list[str]) -> None:
+    """Raise SalesDataError naming the first few problem bills, when there are any."""
     if problems:
         extra = f" and {len(problems) - MAX_SHOWN} more" if len(problems) > MAX_SHOWN else ""
         raise SalesDataError("; ".join(problems[:MAX_SHOWN]) + extra)
-    return docs
+
+
+def invoice_key(number: str) -> str:
+    """A document number for comparing: letters and digits only, in capitals (what the bill record hash uses)."""
+    return re.sub(r"[^A-Z0-9]", "", number.upper())
+
+
+def is_b2cl(doc: Gstr1Doc) -> bool:
+    """An invoice to an unregistered buyer in another state, above Rs 1,00,000: reported as B2C large."""
+    return doc.vtype == "INV" and not doc.cp_gstin and doc.inter_state and doc.value > B2CL_THRESHOLD
+
+
+def b2cl_invoices(docs: list[Gstr1Doc]) -> dict[str, bool]:
+    """For each invoice, whether it was a B2CL invoice, by its number. A number used twice with different
+    outcomes is left out, since it cannot say what a note to it refers to."""
+    seen: defaultdict[str, set[bool]] = defaultdict(set)
+    for doc in docs:
+        if doc.vtype == "INV":
+            seen[invoice_key(doc.number)].add(is_b2cl(doc))
+    return {key: next(iter(outcomes)) for key, outcomes in seen.items() if len(outcomes) == 1}
+
+
+def note_against_b2cl(doc: Gstr1Doc, originals: Mapping[str, bool]) -> bool | None:
+    """Whether a credit or debit note to an unregistered buyer corrects a B2CL invoice (so it goes to CDNUR), or
+    None when that cannot be told.
+
+    In order: a note within the state never does (B2CL is for other states); a credit note above Rs 1,00,000 must
+    correct an invoice above that; then the operator's answer; then the invoice named on the note, looked up in the
+    client's own sales.
+    """
+    if not doc.inter_state:
+        return False
+    if doc.vtype == "CRN" and doc.value > B2CL_THRESHOLD:
+        return True
+    if doc.against in {"Y", "N"}:
+        return doc.against == "Y"
+    return originals.get(invoice_key(doc.original)) if doc.original else None
 
 
 def series_ranges(docs: list[Gstr1Doc]) -> list[SeriesRange]:
@@ -482,12 +538,52 @@ def _doc_det(ranges: list[SeriesRange], gaps_cancelled: bool) -> list[DocDetail]
     return details
 
 
+def note_routes(docs: list[Gstr1Doc], originals: Callable[[], Mapping[str, bool]] | None = None) -> list[bool]:
+    """For each document, whether it is a note to an unregistered buyer that corrects a B2CL invoice.
+
+    The invoice a note names is looked up in the earlier sales only when the note cannot be placed without it.
+    A note that cannot be placed at all is refused, naming it: the operator answers in the bill editor.
+    """
+    known: dict[str, bool] | None = None
+    routes: list[bool] = []
+    problems: list[str] = []
+    unplaced: list[tuple[str, str]] = []
+    for doc in docs:
+        if doc.vtype == "INV" or doc.cp_gstin:
+            routes.append(False)
+            continue
+        result = note_against_b2cl(doc, {})
+        if result is None and doc.original:
+            if known is None:
+                known = {**(originals() if originals else {}), **b2cl_invoices(docs)}
+            result = note_against_b2cl(doc, known)
+        if result is None:
+            kind = "credit" if doc.vtype == "CRN" else "debit"
+            where = (
+                f"the invoice it names ({doc.original}) is not in this client's bills" if doc.original
+                else "the note names no invoice"
+            )
+            problems.append(
+                f"{doc.number}: it is not known whether the invoice this {kind} note to an unregistered buyer in "
+                f"another state corrects was above Rs 1,00,000 ({where})"
+            )
+            unplaced.append((doc.vtype, doc.number))
+        routes.append(bool(result))
+    if problems:
+        extra = f" and {len(problems) - MAX_SHOWN} more" if len(problems) > MAX_SHOWN else ""
+        raise UnplacedNoteError("; ".join(problems[:MAX_SHOWN]) + extra, unplaced)
+    return routes
+
+
 def build_gstr1_payload(
     client_gstin: str, period: str, df: pd.DataFrame, nil_source: str = "", *, gaps_cancelled: bool = False,
+    originals: Callable[[], Mapping[str, bool]] | None = None,
 ) -> tuple[Gstr1Payload, Gstr1Totals]:
     """The GSTR-1 JSON and its totals for the sales in `df`. With `gaps_cancelled`, the numbers missing from a
-    document series are reported as cancelled (the operator has confirmed that)."""
+    document series are reported as cancelled (the operator has confirmed that). `originals` gives, only when a
+    note needs it, the earlier invoices of the client and whether each was a B2CL invoice (see note_against_b2cl)."""
     docs = read_documents(df, client_gstin, period)
+    against_b2cl = note_routes(docs, originals)
 
     b2b: defaultdict[str, list[B2BInvoice]] = defaultdict(list)
     b2cl: defaultdict[str, list[B2CLInvoice]] = defaultdict(list)
@@ -498,7 +594,7 @@ def build_gstr1_payload(
         "hsn_b2b": defaultdict(lambda: [0.0] * 6), "hsn_b2c": defaultdict(lambda: [0.0] * 6),
     }
 
-    for doc in docs:
+    for position, doc in enumerate(docs):
         sign = -1.0 if doc.vtype == "CRN" else 1.0
         tab = hsn["hsn_b2b" if doc.cp_gstin else "hsn_b2c"]
         for line in doc.lines:
@@ -521,7 +617,7 @@ def build_gstr1_payload(
             b2cl[doc.pos].append({
                 "inum": doc.number, "idt": doc.date, "val": doc.value, "inv_typ": "R", "itms": _inter_items(doc.lines),
             })
-        elif doc.inter_state and doc.value > B2CL_THRESHOLD:
+        elif note and against_b2cl[position]:
             cdnur.append({
                 "typ": "B2CL", "ntty": note_type, "nt_num": doc.number, "nt_dt": doc.date, "val": doc.value,
                 "pos": doc.pos, "itms": _inter_items(doc.lines),

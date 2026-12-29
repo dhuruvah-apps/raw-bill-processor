@@ -492,10 +492,13 @@ class MainWindow(QMainWindow):
                 period, freeze_codes=freeze, nil_codes=nil, gaps_confirmed=gaps, operator=operator, confirmed=True,
             )
 
+        def answer(code: str, answers: dict[tuple[str, str], str]) -> Gstr1Overview:
+            return gstr1_builder.answer_notes(period, code, answers)
+
         def complete(overview: object) -> None:
             self._set_busy(False)
             self.status_bar.showMessage(text("ready", self.language))
-            Gstr1Dialog(cast("Gstr1Overview", overview), self.language, refresh, prepare, self).exec()
+            Gstr1Dialog(cast("Gstr1Overview", overview), self.language, refresh, prepare, self, answer=answer).exec()
 
         self._run_worker(text("g1_running", self.language), refresh, complete)
 

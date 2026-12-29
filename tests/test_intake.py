@@ -590,6 +590,32 @@ def test_a_sale_to_a_registered_buyer_without_a_printed_place_of_supply_uses_the
     assert (float(row["igst"]), float(row["cgst"]), float(row["sgst"])) == (180.0, 0.0, 0.0)  # inter-state: IGST
 
 
+def test_a_credit_note_keeps_the_invoice_it_names(period: Period, monkeypatch: pytest.MonkeyPatch) -> None:
+    extracted = {
+        "voucher_type": "CRN",
+        "seller_gstin": CLIENT_GSTIN,
+        "counterparty_name": "Walk-in",
+        "buyer_name": "Walk-in",
+        "supply_direction": "SALES",
+        "invoice_no": "CN-5",
+        "invoice_date": "2026-11-07",
+        "original_invoice_no": " INV-77 ",
+        "original_invoice_date": "05-10-2026",
+        "taxable_value": 1000,
+        "grand_total": 1180,
+        "items": [{"item_description": "Technical consulting", "hsn_sac": "9983", "taxable_value": 1000, "tax_rate": 18}],
+    }
+    monkeypatch.setattr(intake, "call_gemini_with_retry", lambda **_: extracted)
+    path = period.raw / "sales_note.png"
+    path.write_bytes(b"fake image")
+
+    intake.process_single_file(path)
+
+    row = period.canonical().iloc[0]
+    assert (row["voucher_type"], row["original_invoice_no"], row["original_invoice_date"]) == ("CRN", "INV-77", "2026-10-05")
+    assert row["against_b2cl"] == ""  # not known yet: the operator or the lookup decides
+
+
 def test_sales_order_uses_buyer_name_and_enriches_each_item(
     period: Period,
     monkeypatch: pytest.MonkeyPatch,

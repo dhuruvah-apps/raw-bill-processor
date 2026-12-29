@@ -28,7 +28,8 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 DETAIL_FIELDS = ("counterparty_gstin", "counterparty_name", "invoice_no", "invoice_date")
-EDITABLE_FIELDS = (*DETAIL_FIELDS, "hsn_sac", "pos_state_code", *bill_amounts.AMOUNT_FIELDS)
+NOTE_FIELDS = ("original_invoice_no", "original_invoice_date", "against_b2cl")  # of a credit or debit note
+EDITABLE_FIELDS = (*DETAIL_FIELDS, *NOTE_FIELDS, "hsn_sac", "pos_state_code", *bill_amounts.AMOUNT_FIELDS)
 EXCEPTION_FIELDS = (*EDITABLE_FIELDS, "supply_direction")  # a held bill may also need its direction set
 MONEY_FIELDS = (*bill_amounts.AMOUNT_FIELDS, "pos_state_code")  # changing these triggers the consistency rules
 AMOUNT_LABELS = {
@@ -48,11 +49,17 @@ def _clean_value(field: str, value: str) -> str:
             raise ValueError("The GSTIN must be 15 characters in the standard format, e.g. 33AABCT1234D1Z1.")
     elif field == "invoice_no" and not value:
         raise ValueError("The invoice number cannot be empty.")
-    elif field == "invoice_date":
+    elif field in {"invoice_date", "original_invoice_date"}:
+        if field == "original_invoice_date" and not value:
+            return ""
         parsed = parse_mixed_dates(pd.Series([value]))[0]
         if not isinstance(parsed, str):
-            raise ValueError("Enter the invoice date as YYYY-MM-DD or DD-MM-YYYY.")
+            raise ValueError("Enter the date as YYYY-MM-DD or DD-MM-YYYY.")
         value = parsed
+    elif field == "against_b2cl":
+        value = value.upper()[:1]
+        if value not in {"", "Y", "N"}:
+            raise ValueError("Answer Yes or No: was the original invoice a B2CL invoice?")
     elif field in bill_amounts.AMOUNT_FIELDS:
         value = bill_amounts.money(bill_amounts.parse_amount(value, AMOUNT_LABELS[field]))
     elif field == "pos_state_code":
@@ -159,6 +166,9 @@ def _apply(bill: Bill, cleaned: Mapping[str, str]) -> Bill:
         hsn_sac=cleaned.get("hsn_sac", bill.hsn_sac),
         pos_state_code=cleaned.get("pos_state_code", bill.pos_state_code),
         supply_direction=cleaned.get("supply_direction", bill.supply_direction),
+        original_invoice_no=cleaned.get("original_invoice_no", bill.original_invoice_no),
+        original_invoice_date=cleaned.get("original_invoice_date", bill.original_invoice_date),
+        against_b2cl=cleaned.get("against_b2cl", bill.against_b2cl),
     )
 
 

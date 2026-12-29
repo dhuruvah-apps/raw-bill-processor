@@ -332,3 +332,79 @@ def test_a_frozen_snapshot_makes_the_filing_tracker_show_gstr1_ready(
     assert gstr1_status() == "PENDING"
     freeze(PERIOD, "C999")
     assert gstr1_status() == "READY_SNAPSHOT_FROZEN"
+
+
+# ---------- credit and debit notes to unregistered buyers ----------
+def note(number: str = "CN-1", **overrides: str | float) -> dict[str, str | float]:
+    """A credit note of 472 to an unregistered buyer in another state."""
+    values: dict[str, str | float] = {
+        "voucher_type": "CRN", "counterparty_gstin": "", "pos_state_code": "27", "taxable_value": 400.0, "igst": 72.0,
+        "grand_total": 472.0,
+    }
+    return bill(number, **(values | overrides))
+
+
+def test_a_note_that_needs_an_answer_blocks_the_client_until_it_is_answered(books: Books) -> None:
+    books.read(bill("S-1"), note())
+    books.approve("S-1", "CN-1")
+
+    blocked = client(freeze(PERIOD, "C999"))
+
+    assert (blocked.status, blocked.version, blocked.unplaced_notes) == (g1.BLOCKED, 0, (("CRN", "CN-1"),))
+    assert "CN-1" in blocked.problem
+    with pytest.raises(ValueError, match="Each answer"):
+        g1.answer_notes(PERIOD, "C999", {("CRN", "CN-1"): "maybe"})
+
+    answered = client(g1.answer_notes(PERIOD, "C999", {("CRN", "CN-1"): "Y"}))
+    assert (answered.status, answered.unplaced_notes) == (g1.READY, ())
+    frozen = client(freeze(PERIOD, "C999"))
+    payload = json.loads((books.snapshots / frozen.json_file).read_text(encoding="utf-8"))
+    assert [row["nt_num"] for row in payload["cdnur"]] == ["CN-1"]
+    queue = pd.read_csv(books.processed / bill_review.QUEUE_FILE, dtype=str, keep_default_na=False)
+    assert list(queue.loc[queue["record_hash"] == "hash-CN-1", "approval_status"]) == ["APPROVED"]  # still approved
+
+
+def test_a_note_to_an_invoice_of_an_earlier_period_is_placed_from_that_periods_bills(
+    books: Books, workspace: Workspace
+) -> None:
+    earlier = workspace.period_dir(DEMO_CLIENT, "10-2026") / "02_Processed"
+    earlier.mkdir(exist_ok=True)
+    large = bill("INV/OCT-9", counterparty_gstin="", taxable_value=200000.0, igst=36000.0, grand_total=236000.0)
+    small = bill("INV/OCT-8", counterparty_gstin="", grand_total=1180.0)
+    pd.DataFrame([large, small], columns=COLUMNS).to_csv(earlier / "canonical_ready.csv", index=False)
+    books.read(bill("S-1"), note("CN-1", original_invoice_no="inv oct 9"), note("CN-2", original_invoice_no="INV/OCT-8"))
+    books.approve("S-1", "CN-1", "CN-2")
+    frame = pd.read_csv(books.processed / "canonical_ready.csv", dtype=str, keep_default_na=False)
+    frame["original_invoice_no"] = ["", "inv oct 9", "INV/OCT-8"]
+    frame.to_csv(books.processed / "canonical_ready.csv", index=False)
+
+    row = client(freeze(PERIOD, "C999"))
+
+    payload = json.loads((books.snapshots / row.json_file).read_text(encoding="utf-8"))
+    assert [n["nt_num"] for n in payload["cdnur"]] == ["CN-1"]  # the large invoice's note; the small one's adjusts B2CS
+    assert payload["b2cs"][0]["txval"] == -400.0
+
+
+def test_a_note_that_cannot_be_placed_cannot_be_approved(books: Books) -> None:
+    pending = note()
+    books.read(pending)
+    queue = pd.DataFrame([{**pending, "approval_status": "PENDING"}])
+    queue.to_csv(books.processed / bill_review.QUEUE_FILE, index=False)
+
+    with pytest.raises(ValueError, match="Edit the bill and answer it, then approve it"):
+        bill_review.decide_bill(PERIOD, "hash-CN-1", "APPROVED", OPERATOR)
+    assert bill_review.decide_bill(PERIOD, "hash-CN-1", "REJECTED", OPERATOR, "duplicate")  # rejecting is always allowed
+
+    queue["approval_status"] = "PENDING"
+    queue["against_b2cl"] = "N"
+    queue.to_csv(books.processed / bill_review.QUEUE_FILE, index=False)
+    assert bill_review.decide_bill(PERIOD, "hash-CN-1", "APPROVED", OPERATOR)
+
+
+def test_other_bills_are_approved_as_before(books: Books) -> None:
+    books.read(bill("S-1"), bill("P-1", supply_direction="PURCHASE"), note("CN-2", counterparty_gstin=CUSTOMER_GSTIN))
+    queue = pd.DataFrame([{**row, "approval_status": "PENDING"} for row in (bill("S-1"), bill("P-1", supply_direction="PURCHASE"))])
+    queue.to_csv(books.processed / bill_review.QUEUE_FILE, index=False)
+
+    assert bill_review.decide_bill(PERIOD, "hash-S-1", "APPROVED", OPERATOR)
+    assert bill_review.decide_bill(PERIOD, "hash-P-1", "APPROVED", OPERATOR)

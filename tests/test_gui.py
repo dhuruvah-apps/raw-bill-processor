@@ -204,6 +204,31 @@ def test_edit_dialog_shows_the_amounts_and_line_items(monkeypatch: pytest.Monkey
     assert app is not None
 
 
+def test_edit_dialog_asks_about_the_invoice_of_a_note_to_an_unregistered_buyer(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    app = QApplication.instance() or QApplication([])
+    note = replace(EDIT_BILL, voucher_type="CRN", supply_direction="SALES", counterparty_gstin="", original_invoice_no="INV-7")
+    saved: list[dict[str, str]] = []
+
+    dialog = BillEditDialog(note, "en", lambda changes, _items: saved.append(changes))
+
+    assert dialog.inputs["original_invoice_no"].text() == "INV-7"
+    assert dialog.against_combo is not None
+    assert [dialog.against_combo.itemText(i) for i in range(3)] == ["Not known yet", "Yes", "No"]
+    assert dialog.values()["against_b2cl"] == ""
+    dialog.against_combo.setCurrentIndex(dialog.against_combo.findData("Y"))
+    assert dialog.values()["against_b2cl"] == "Y"
+    tamil = BillEditDialog(note, "ta", lambda _c, _i: None)
+    assert tamil.against_combo is not None and tamil.against_combo.itemText(1) == "ஆம்"
+
+    registered = BillEditDialog(replace(note, counterparty_gstin="27AAPFU0939F1ZV"), "en", lambda _c, _i: None)
+    assert "original_invoice_no" in registered.inputs and registered.against_combo is None  # the answer is not needed
+    invoice = BillEditDialog(EDIT_BILL, "en", lambda _c, _i: None)
+    assert "original_invoice_no" not in invoice.inputs and invoice.against_combo is None
+    assert "against_b2cl" not in invoice.values()
+    assert app is not None
+
+
 def test_edit_dialog_recalculates_a_wrong_total_once_then_lets_the_save_refuse_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1327,6 +1352,44 @@ def test_the_gstr1_screen_shows_each_clients_state_and_what_to_do(tmp_path: Path
     assert app is not None
 
 
+def test_notes_that_need_an_answer_are_asked_one_by_one_and_nothing_is_saved_on_cancel(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = QApplication.instance() or QApplication([])
+    overview = _g1_overview(tmp_path)
+    asking = replace(overview.clients[0], unplaced_notes=(("CRN", "CN-1"), ("DBN", "DN-2")))
+    overview = replace(overview, clients=[asking, *overview.clients[1:]])
+    backend = _G1Backend(overview)
+    answered: list[tuple[str, dict[tuple[str, str], str]]] = []
+
+    def answer(code: str, answers: dict[tuple[str, str], str]) -> Gstr1Overview:
+        answered.append((code, answers))
+        return replace(overview, clients=[replace(asking, unplaced_notes=()), *overview.clients[1:]])
+
+    dialog = Gstr1Dialog(overview, "en", backend.refresh, backend.prepare, answer=answer)
+    asked: list[str] = []
+    replies = iter([QMessageBox.StandardButton.Yes, QMessageBox.StandardButton.Cancel,
+                    QMessageBox.StandardButton.Yes, QMessageBox.StandardButton.No])
+
+    def question(_parent: object, _title: str, message: str, *_rest: object) -> QMessageBox.StandardButton:
+        asked.append(message)
+        return next(replies)
+
+    monkeypatch.setattr(QMessageBox, "question", question)
+    assert dialog.notes_button.isEnabled()
+    assert "Answer the question about 2 credit or debit note(s)" in _cell(dialog.table, 0, 9)
+
+    dialog.table.selectRow(0)
+    dialog._answer_notes()  # the second question is cancelled: nothing is saved
+    assert answered == [] and "credit note CN-1" in asked[0]
+
+    dialog._answer_notes()
+    assert answered == [("C1", {("CRN", "CN-1"): "Y", ("DBN", "DN-2"): "N"})]
+    assert "debit note DN-2" in asked[-1]
+    assert not dialog.notes_button.isEnabled()  # nothing is left to answer
+    assert app is not None
+
+
 def test_a_sales_file_that_cannot_be_read_is_explained_on_the_screen(tmp_path: Path) -> None:
     client = _g1_client("C1", "Broken Ltd", gstr1_builder.BLOCKED, tmp_path, problem="ValueError: bad date")
 
@@ -1568,11 +1631,13 @@ def test_the_gstr1_menu_item_works_without_api_keys_and_passes_the_operators_cho
 
     class FakeDialog:
         def __init__(self, shown: Gstr1Overview, language: str, refresh: Callable[[], Gstr1Overview],
-                     prepare: Callable[[list[str], list[str], list[str]], Gstr1Overview], _parent: object) -> None:
+                     prepare: Callable[[list[str], list[str], list[str]], Gstr1Overview], _parent: object, *,
+                     answer: Callable[[str, dict[tuple[str, str], str]], Gstr1Overview]) -> None:
             assert shown is overview and language == "ta"
             refresh()
             prepare(["C4"], [], ["C4"])
             prepare([], ["C3"], [])
+            answer("C2", {("CRN", "CN-1"): "Y"})
 
         def exec(self) -> int:
             return 0
@@ -1581,7 +1646,14 @@ def test_the_gstr1_menu_item_works_without_api_keys_and_passes_the_operators_cho
         seen.append(message)
         callback(function())
 
+    answered: list[tuple[str, str, dict[tuple[str, str], str]]] = []
+
+    def answer_notes(period: str, code: str, answers: dict[tuple[str, str], str]) -> Gstr1Overview:
+        answered.append((period, code, answers))
+        return overview
+
     monkeypatch.setattr(gstr1_builder, "prepare_gstr1", backend)
+    monkeypatch.setattr(gstr1_builder, "answer_notes", answer_notes)
     monkeypatch.setattr("gst_auto.ui.main_window.Gstr1Dialog", FakeDialog)
     monkeypatch.setattr(window, "_operator", lambda: "Asha")
     monkeypatch.setattr(window, "_run_worker", run_now)
@@ -1596,5 +1668,6 @@ def test_the_gstr1_menu_item_works_without_api_keys_and_passes_the_operators_cho
         (period, ["C4"], [], ["C4"], "Asha", True),
         (period, [], ["C3"], [], "Asha", True),
     ]
+    assert answered == [(period, "C2", {("CRN", "CN-1"): "Y"})]
     window.close()
     assert app is not None

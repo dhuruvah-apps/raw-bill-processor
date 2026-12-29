@@ -60,7 +60,7 @@ CANONICAL_COLUMNS = [
     "voucher_type", "invoice_no", "invoice_date", "counterparty_gstin",
     "counterparty_name", "pos_state_code", "hsn_sac", "taxable_value",
     "cgst", "sgst", "igst", "cess", "grand_total", "items_json", "source_file",
-    "review_notes",
+    "review_notes", "original_invoice_no", "original_invoice_date", "against_b2cl",
 ]
 # Kept with held bills (not with processed ones) so an operator can see who is on the bill and move it to
 # the right client when it was dropped into the wrong folder.
@@ -110,6 +110,14 @@ INVOICE_SCHEMA: types.Schema = types.Schema.model_validate({
         "supply_direction": {"type": "STRING", "description": "SALES for sales/order documents, PURCHASE for purchase bills"},
         "invoice_no": {"type": "STRING"},
         "invoice_date": {"type": "STRING", "description": "YYYY-MM-DD format"},
+        "original_invoice_no": {
+            "type": "STRING",
+            "description": "Credit or debit note only: the number of the invoice the note refers to, as printed",
+        },
+        "original_invoice_date": {
+            "type": "STRING",
+            "description": "Credit or debit note only: the date of the invoice the note refers to, YYYY-MM-DD",
+        },
         "pos_state_code": {"type": "STRING", "description": "2-digit Indian state code"},
         "place_of_supply_printed": {"type": "BOOLEAN", "description": "True only when a state/place of supply is printed"},
         "hsn_sac": {"type": "STRING"},
@@ -169,6 +177,8 @@ Extract Indian GST invoice/receipt fields accurately from this document page.
   the items visible on this page. For a bill that is cut off at the bottom of the page, return what is visible.
 - invoice_no and invoice_date: copy them exactly as printed. Leave them empty when not visible on this page.
 - voucher_type: 'INV' for Tax Invoice/Bill, 'CRN' for Credit Note, 'DBN' for Debit Note.
+- original_invoice_no and original_invoice_date: only for a credit or debit note, the number and date of the
+  invoice it refers to, exactly as printed. Leave them empty when the note does not name an invoice.
 - seller_gstin: 15-character GSTIN of the vendor/supplier issuing the bill (empty string if absent).
 - buyer_gstin: 15-character GSTIN of the customer/recipient being billed (empty string if B2C).
 - counterparty_name: vendor/customer legal name printed on the bill.
@@ -627,6 +637,10 @@ def process_single_file(file_path: Path) -> None:
             df["place_of_supply_printed"] = df["pos_state_code"].ne("")
         df["hsn_sac"] = column("hsn_sac", "").fillna("").astype(str).str.strip()
         df["invoice_date"] = parse_mixed_dates(column("invoice_date", ""))
+        df["original_invoice_no"] = column("original_invoice_no", "").fillna("").astype(str).str.strip()
+        df["original_invoice_date"] = parse_mixed_dates(column("original_invoice_date", ""))
+        flag = column("against_b2cl", "").fillna("").astype(str).str.strip().str.upper().str[:1]
+        df["against_b2cl"] = flag.where(flag.isin(["Y", "N"]), "")
 
         for col in ["taxable_value", "cgst", "sgst", "igst", "cess", "grand_total"]:
             df[col] = pd.to_numeric(column(col, 0).tolist(), errors="coerce")

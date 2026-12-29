@@ -68,7 +68,9 @@ def next_step_text(client: Gstr1Client, language: str) -> str:
         reasons.append(text("g1_block_held", language, count=client.held))
     if client.flagged:
         reasons.append(text("g1_block_errors", language, count=client.flagged))
-    if client.problem:
+    if client.unplaced_notes:
+        reasons.append(text("g1_block_notes", language, count=len(client.unplaced_notes)))
+    elif client.problem:
         reasons.append(text("g1_block_file", language, reason=client.problem))
     return "; ".join(reasons)
 
@@ -91,7 +93,8 @@ def row_cells(client: Gstr1Client, language: str) -> list[str]:
 class Gstr1Dialog(QDialog):
     """`refresh` checks the approved bills again and reads the state; `prepare(freeze, nil, gaps)` freezes the clients
     with the given codes (`gaps`: those whose missing document numbers the operator confirmed as cancelled) and
-    returns the new state. Both may take a few seconds."""
+    returns the new state; `answer(client code, answers)` records the operator's answers about notes to unregistered
+    buyers (see ``note_origin``) and returns the new state. All may take a few seconds."""
 
     def __init__(
         self,
@@ -100,12 +103,15 @@ class Gstr1Dialog(QDialog):
         refresh: Callable[[], Gstr1Overview],
         prepare: Callable[[list[str], list[str], list[str]], Gstr1Overview],
         parent: QWidget | None = None,
+        *,
+        answer: Callable[[str, dict[tuple[str, str], str]], Gstr1Overview] | None = None,
     ) -> None:
         super().__init__(parent)
         self.overview = overview
         self.language = language
         self._refresh_overview = refresh
         self._prepare = prepare
+        self._answer = answer
         self.setWindowTitle(text("g1_title", language, period=overview.period, fy=overview.fy))
         self.resize(1280, 560)
 
@@ -133,13 +139,14 @@ class Gstr1Dialog(QDialog):
         self.freeze_button = self._button("g1_freeze", self._freeze_selected)
         self.freeze_ready_button = self._button("g1_freeze_ready", self._freeze_ready)
         self.nil_button = self._button("g1_nil_button", self._create_nil)
+        self.notes_button = self._button("g1_answer_notes", self._answer_notes)
         self.review_button = self._button("g1_open_review", self._open_review)
         self.folder_button = self._button("g1_open_folder", self._open_folder)
         self.refresh_button = self._button("g1_refresh", self._refresh)
         close = self._button("close", self.accept)
         for button in (
-            self.freeze_button, self.freeze_ready_button, self.nil_button, self.review_button, self.folder_button,
-            self.refresh_button,
+            self.freeze_button, self.freeze_ready_button, self.nil_button, self.notes_button, self.review_button,
+            self.folder_button, self.refresh_button,
         ):
             buttons.addWidget(button)
         buttons.addStretch()
@@ -174,6 +181,7 @@ class Gstr1Dialog(QDialog):
         else:
             self.summary.setText(text("us_none", language))
         self.freeze_ready_button.setEnabled(bool(overview.count(gstr1_builder.READY)))
+        self.notes_button.setEnabled(any(client.unplaced_notes for client in overview.clients) and self._answer is not None)
         for button in (self.freeze_button, self.nil_button, self.review_button, self.folder_button):
             button.setEnabled(bool(overview.clients))
 
@@ -282,6 +290,29 @@ class Gstr1Dialog(QDialog):
         )
         if answer == QMessageBox.StandardButton.Yes:
             self._run(lambda: self._prepare([], [client.code], []))
+
+    def _answer_notes(self) -> None:
+        """Ask, note by note, whether the invoice it corrects was above Rs 1,00,000 and to another state (B2CL)."""
+        client = self._selected()
+        if client is None or self._answer is None:
+            return
+        if not client.unplaced_notes:
+            QMessageBox.information(self, self.windowTitle(), text("g1_no_note_questions", self.language))
+            return
+        answers: dict[tuple[str, str], str] = {}
+        for voucher_type, number in client.unplaced_notes:
+            kind = text("g1_note_credit" if voucher_type == "CRN" else "g1_note_debit", self.language)
+            reply = QMessageBox.question(
+                self, text("g1_note_title", self.language),
+                text("g1_note_question", self.language, client=f"{client.code} - {client.name}", kind=kind, number=number),
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No | QMessageBox.StandardButton.Cancel,
+                QMessageBox.StandardButton.Cancel,
+            )
+            if reply == QMessageBox.StandardButton.Cancel:
+                return  # nothing is saved until every question is answered
+            answers[(voucher_type, number)] = "Y" if reply == QMessageBox.StandardButton.Yes else "N"
+        answer = self._answer
+        self._run(lambda: answer(client.code, answers))
 
     def _open_review(self) -> None:
         client = self._selected()

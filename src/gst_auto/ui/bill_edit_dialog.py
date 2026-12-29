@@ -48,6 +48,8 @@ AMOUNT_FIELDS = [
     ("hsn_sac", "hsn_sac"),
     ("pos_state_code", "state"),
 ]
+NOTE_TEXT_FIELDS = [("original_invoice_no", "note_original_invoice"), ("original_invoice_date", "note_original_date")]
+NOTE_TYPES = {"CRN", "DBN"}
 ITEM_COLUMNS = [
     ("item_description", "item_description"),
     ("hsn_sac", "hsn_sac"),
@@ -103,8 +105,9 @@ class BillEditDialog(QDialog):
             layout.addWidget(heading)
 
         self.inputs: dict[str, QLineEdit] = {}
+        self.against_combo: QComboBox | None = None  # only for a note to an unregistered buyer
         tabs = QTabWidget()
-        tabs.addTab(self._form_tab(DETAIL_FIELDS, with_direction=held), text("tab_details", language))
+        tabs.addTab(self._form_tab(DETAIL_FIELDS, with_direction=held, with_note=True), text("tab_details", language))
         tabs.addTab(self._form_tab(AMOUNT_FIELDS), text("tab_amounts", language))
         tabs.addTab(self._items_tab(), text("tab_items", language))
         layout.addWidget(tabs, 1)
@@ -119,7 +122,9 @@ class BillEditDialog(QDialog):
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
 
-    def _form_tab(self, fields: list[tuple[str, str]], *, with_direction: bool = False) -> QWidget:
+    def _form_tab(
+        self, fields: list[tuple[str, str]], *, with_direction: bool = False, with_note: bool = False,
+    ) -> QWidget:
         tab = QWidget()
         form = QFormLayout(tab)
         if with_direction:
@@ -131,6 +136,17 @@ class BillEditDialog(QDialog):
         for field, label_key in fields:
             self.inputs[field] = QLineEdit(self._stored.get(field, ""))
             form.addRow(text(label_key, self.language), self.inputs[field])
+        if with_note and self.bill.voucher_type in NOTE_TYPES:
+            for field, label_key in NOTE_TEXT_FIELDS:
+                self.inputs[field] = QLineEdit(self._stored.get(field, ""))
+                form.addRow(text(label_key, self.language), self.inputs[field])
+            if not self.bill.counterparty_gstin and self.bill.supply_direction != "PURCHASE":
+                # Decides whether a note to an unregistered buyer is reported in Table 9B (CDNUR) or with B2CS
+                self.against_combo = QComboBox()
+                for value, key in (("", "answer_unknown"), ("Y", "answer_yes"), ("N", "answer_no")):
+                    self.against_combo.addItem(text(key, self.language), value)
+                self.against_combo.setCurrentIndex(max(0, self.against_combo.findData(self.bill.against_b2cl)))
+                form.addRow(text("note_against_b2cl", self.language), self.against_combo)
         return tab
 
     def _items_tab(self) -> QWidget:
@@ -174,6 +190,8 @@ class BillEditDialog(QDialog):
         values = {field: widget.text().strip() for field, widget in self.inputs.items()}
         if self._held and self.direction_combo.currentText():
             values["supply_direction"] = self.direction_combo.currentText()
+        if self.against_combo is not None:
+            values["against_b2cl"] = str(self.against_combo.currentData())
         return values
 
     def items(self) -> list[dict[str, str]]:

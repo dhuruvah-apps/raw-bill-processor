@@ -32,6 +32,8 @@ class Gstr1Doc:
     value: float
     inter_state: bool
     lines: tuple[Gstr1Line, ...]
+    original: str = ""  # a note: the number of the invoice it corrects, as printed on the note
+    against: str = ""  # a note to an unregistered buyer: "Y" when the original was a B2CL invoice, "N" when not, "" unknown
 
 
 @dataclass(frozen=True)

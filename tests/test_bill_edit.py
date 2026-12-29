@@ -102,6 +102,29 @@ def test_dates_are_normalised_and_a_late_bill_gets_a_note(processed: Path) -> No
     assert tags == ["[GSTIN", "[DATE", "[TOTALS"]  # fresh notes for the details, the old [TOTALS] note kept
 
 
+def test_the_invoice_a_note_corrects_and_the_answer_about_it_are_saved_in_both_files(processed: Path) -> None:
+    bill_hash = _hash(OTHER_VENDOR, "INV-2")
+
+    new_hash = bill_edit.update_bill(
+        "11-2026", bill_hash,
+        {"original_invoice_no": " INV/26-27/009 ", "original_invoice_date": "05-10-2026", "against_b2cl": "yes"}, "Tester",
+    )
+
+    assert new_hash == bill_hash  # the hash is made from the invoice number of the bill itself
+    for file in ("canonical_ready.csv", "bill_approval_queue.csv"):
+        row = _read(processed / file).query("invoice_no == 'INV-2'").iloc[0]
+        assert (row["original_invoice_no"], row["original_invoice_date"], row["against_b2cl"]) == (
+            "INV/26-27/009", "2026-10-05", "Y")
+    log = _read(processed / bill_edit.EDIT_LOG)
+    assert {row["field"]: row["new_value"] for _, row in log.iterrows()} == {
+        "original_invoice_no": "INV/26-27/009", "original_invoice_date": "2026-10-05", "against_b2cl": "Y"}
+    bill_edit.update_bill("11-2026", bill_hash, {"original_invoice_date": "", "against_b2cl": ""})
+    row = _read(processed / "canonical_ready.csv").query("invoice_no == 'INV-2'").iloc[0]
+    assert (row["original_invoice_date"], row["against_b2cl"]) == ("", "")
+    with pytest.raises(ValueError, match="Yes or No"):
+        bill_edit.update_bill("11-2026", bill_hash, {"against_b2cl": "perhaps"})
+
+
 def test_nothing_is_written_when_nothing_changed(processed: Path) -> None:
     bill_hash = _hash(OTHER_VENDOR, "INV-2")
     before = (processed / "canonical_ready.csv").read_bytes()

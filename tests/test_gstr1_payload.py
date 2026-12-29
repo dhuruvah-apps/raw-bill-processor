@@ -14,7 +14,7 @@ BUYER = "29AABCT1332L1Z2"  # registered buyer in state 29
 PERIOD = "12-2026"
 COLUMNS = [
     "voucher_type", "invoice_no", "invoice_date", "counterparty_gstin", "pos_state_code", "hsn_sac", "taxable_value",
-    "cgst", "sgst", "igst", "cess", "grand_total", "items_json",
+    "cgst", "sgst", "igst", "cess", "grand_total", "items_json", "original_invoice_no", "against_b2cl",
 ]
 
 
@@ -122,6 +122,90 @@ def test_a_large_inter_state_note_to_an_unregistered_buyer_goes_to_cdnur() -> No
         "typ": "B2CL", "ntty": "C", "nt_num": "CN-9", "nt_dt": "15-12-2026", "val": 236000.0, "pos": "27",
         "itms": [{"num": 1801, "itm_det": {"txval": 200000.0, "rt": 18, "iamt": 36000.0, "csamt": 0.0}}],
     }]
+
+
+def small_note(number: str = "CN-1", /, **overrides: object) -> dict[str, object]:
+    """A credit note of 1,180 to an unregistered buyer in another state: its own value says nothing about the invoice."""
+    defaults: dict[str, object] = {"voucher_type": "CRN", "counterparty_gstin": "", "pos_state_code": "27"}
+    return row(number, **(defaults | overrides))
+
+
+def test_a_note_to_an_unregistered_buyer_in_another_state_must_be_placed_before_it_is_reported() -> None:
+    with pytest.raises(gp.UnplacedNoteError, match=r"CN-1: it is not known whether the invoice this credit note") as caught:
+        build(small_note())
+
+    assert caught.value.notes == [("CRN", "CN-1")]
+    assert "the note names no invoice" in str(caught.value)
+    with pytest.raises(gp.UnplacedNoteError, match="DN-1"):  # a debit note can exceed its invoice, so its value proves nothing
+        build(small_note("DN-1", voucher_type="DBN", taxable_value=200000.0, igst=36000.0, grand_total=236000.0))
+
+
+def test_the_operators_answer_places_a_note_in_cdnur_or_in_b2cs() -> None:
+    yes, _ = build(small_note(against_b2cl="Y"))
+    no, _ = build(small_note(against_b2cl="N"))
+
+    assert [note["nt_num"] for note in yes["cdnur"]] == ["CN-1"] and yes["b2cs"] == []
+    assert no["cdnur"] == [] and no["b2cs"][0]["sply_ty"] == "INTER" and no["b2cs"][0]["txval"] == -1000.0
+
+
+def test_the_invoice_a_note_names_is_looked_up_in_the_clients_earlier_bills() -> None:
+    calls: list[int] = []
+
+    def earlier() -> dict[str, bool]:
+        calls.append(1)
+        return {gp.invoice_key("INV/26-27/009"): True, gp.invoice_key("INV/26-27/010"): False}
+
+    large, _ = gp.build_gstr1_payload(CLIENT, PERIOD, pd.DataFrame([small_note(original_invoice_no="inv 26-27 009")], columns=COLUMNS), originals=earlier)
+    small, _ = gp.build_gstr1_payload(CLIENT, PERIOD, pd.DataFrame([small_note(original_invoice_no="INV/26-27/010")], columns=COLUMNS), originals=earlier)
+
+    assert [note["nt_num"] for note in large["cdnur"]] == ["CN-1"] and small["cdnur"] == []
+    assert len(calls) == 2
+    build(small_note(against_b2cl="Y", original_invoice_no="INV/26-27/009"))  # an answer needs no lookup
+    gp.build_gstr1_payload(CLIENT, PERIOD, pd.DataFrame([small_note(against_b2cl="N")], columns=COLUMNS), originals=earlier)
+    assert len(calls) == 2
+
+
+def test_an_invoice_that_is_not_in_the_earlier_bills_is_named_in_the_message() -> None:
+    with pytest.raises(gp.UnplacedNoteError, match=r"INV/OLD-1\) is not in this client's bills"):
+        gp.build_gstr1_payload(
+            CLIENT, PERIOD, pd.DataFrame([small_note(original_invoice_no="INV/OLD-1")], columns=COLUMNS), originals=dict,
+        )
+
+
+def test_an_invoice_in_the_same_return_places_its_note() -> None:
+    big = row("INV/26-27/050", counterparty_gstin="", pos_state_code="27", taxable_value=200000.0, igst=36000.0, grand_total=236000.0)
+
+    payload, _ = build(big, small_note(original_invoice_no="INV/26-27/050"))
+
+    assert [note["nt_num"] for note in payload["cdnur"]] == ["CN-1"] and len(payload["b2cl"][0]["inv"]) == 1
+
+
+def test_which_invoices_were_b2cl() -> None:
+    big = row("A-1", counterparty_gstin="", pos_state_code="27", taxable_value=200000.0, igst=36000.0, grand_total=236000.0)
+    docs = gp.read_documents(
+        pd.DataFrame([big, small_note("A-2"), row("A-3"), intra("A-4")], columns=COLUMNS), CLIENT,
+    )
+
+    assert gp.b2cl_invoices([doc for doc in docs if doc.vtype == "INV"]) == {"A1": True, "A3": False, "A4": False}
+    assert gp.invoice_key("inv/26-27/009") == "INV2627009"
+
+
+# the note's own place comes first, then a large credit note, then the answer, then the invoice it names
+@pytest.mark.parametrize(
+    ("overrides", "expected"),
+    [
+        ({"pos_state_code": "33", "taxable_value": 200000.0, "cgst": 18000.0, "sgst": 18000.0, "igst": 0.0, "grand_total": 236000.0}, False),
+        ({"taxable_value": 200000.0, "igst": 36000.0, "grand_total": 236000.0}, True),
+        ({"against_b2cl": "N", "taxable_value": 200000.0, "igst": 36000.0, "grand_total": 236000.0}, True),  # a credit note over a lakh
+        ({"against_b2cl": "N"}, False),
+        ({"original_invoice_no": "X-1"}, True),
+        ({}, None),
+    ],
+)
+def test_the_order_in_which_a_note_is_placed(overrides: dict[str, object], expected: bool | None) -> None:
+    doc = gp.read_documents(pd.DataFrame([small_note(**overrides)], columns=COLUMNS), CLIENT)[0]
+
+    assert gp.note_against_b2cl(doc, {"X1": True}) is expected
 
 
 def test_a_nil_return_has_empty_tables_and_no_hsn_or_documents() -> None:

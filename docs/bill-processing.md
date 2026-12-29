@@ -75,7 +75,7 @@ In the desktop app, enter the **Period** (for example `11-2026`) and your **Oper
 
 | Tab | What you can change |
 | --- | --- |
-| **Details** | Party GSTIN, party name, invoice number, invoice date |
+| **Details** | Party GSTIN, party name, invoice number, invoice date. For a credit or debit note also the original invoice number and date, and, for a note to an unregistered buyer, whether that invoice was above Rs 1,00,000 and to another state (see [Prepare GSTR-1](compliance.md#prepare-gstr-1)). A note that cannot be placed cannot be approved until this is answered |
 | **Amounts** | Taxable value, CGST, SGST, IGST, cess, total, HSN/SAC and the place of supply (2-digit state code) |
 | **Line items** | Description, HSN/SAC, quantity, unit, rate, taxable value and GST % of each line. Add or delete lines |
 

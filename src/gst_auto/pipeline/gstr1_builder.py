@@ -18,9 +18,10 @@ from gst_auto.core import data_paths, periods
 from gst_auto.core.periods import financial_year
 from gst_auto.core.workspace import CLIENTS_DIR
 from gst_auto.models import Gstr1Client, Gstr1Overview
-from gst_auto.pipeline import bill_review, exception_review, hygiene
+from gst_auto.pipeline import bill_review, exception_review, hygiene, note_origin
 from gst_auto.pipeline.gstr1_payload import (
     SalesDataError,
+    UnplacedNoteError,
     build_gstr1_payload,
     earlier_dated,
     read_documents,
@@ -28,7 +29,7 @@ from gst_auto.pipeline.gstr1_payload import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Collection
+    from collections.abc import Collection, Mapping
     from pathlib import Path
 
     from gst_auto.models import SeriesRange
@@ -147,11 +148,17 @@ def _client_state(row: dict[str, str], period: str) -> Gstr1Client | None:
     totals: Gstr1Totals | None = None
     gaps: tuple[SeriesRange, ...] = ()
     earlier = 0
+    unplaced: tuple[tuple[str, str], ...] = ()
     try:
-        _, totals = build_gstr1_payload(gstin, period, sales)
+        _, totals = build_gstr1_payload(
+            gstin, period, sales, originals=lambda: note_origin.client_originals(period_dir.parents[1], gstin),
+        )
         docs = read_documents(sales, gstin, period)
         gaps = tuple(series for series in series_ranges(docs) if series.missing)
         earlier = earlier_dated(docs, period)
+    except UnplacedNoteError as exc:  # notes to unregistered buyers that the operator has to answer
+        problem = str(exc)
+        unplaced = tuple(exc.notes)
     except SalesDataError as exc:  # bills that cannot go into a GSTR-1 as they are
         problem = str(exc)
     except (ValueError, KeyError) as exc:  # a sales file that was edited by hand or is not the usual one
@@ -179,7 +186,7 @@ def _client_state(row: dict[str, str], period: str) -> Gstr1Client | None:
         held=held, flagged=flagged, waiting=bill_review.review_counts(period_dir).waiting,
         nil_return=bool(totals["nil_return"]) if totals else False, version=int(latest["version"]) if latest else 0,
         frozen_at=str(latest.get("frozen_at", "")) if latest else "", folder=snap_dir, json_file=json_file,
-        review_file=_review_file(json_file), gaps=gaps, earlier_dated=earlier,
+        review_file=_review_file(json_file), gaps=gaps, earlier_dated=earlier, unplaced_notes=unplaced,
     )
 
 
@@ -202,7 +209,10 @@ def _freeze(state: Gstr1Client, period: str, operator: str, *, nil: bool, gaps_c
 
     snapshots = _snapshots(snap_dir)
     version = len(snapshots) + 1
-    payload, totals = build_gstr1_payload(state.gstin, period, sales, nil_source=nil_source, gaps_cancelled=gaps_confirmed)
+    payload, totals = build_gstr1_payload(
+        state.gstin, period, sales, nil_source=nil_source, gaps_cancelled=gaps_confirmed,
+        originals=lambda: note_origin.client_originals(snap_dir.parents[2], state.gstin),
+    )
     suffix = "_NIL" if totals["nil_return"] else ""
     stem = f"{state.gstin}_{period.replace('-', '')}{suffix}_v{version}"
     json_file = f"GSTR1_{stem}.json"
@@ -264,4 +274,23 @@ def prepare_gstr1(
                 _freeze(state, period, operator, nil=False, gaps_confirmed=bool(state.gaps))
         elif state.code in nil and state.status == NO_SALES:
             _freeze(state, period, operator, nil=True, gaps_confirmed=False)
+    return gstr1_overview(period)
+
+
+def answer_notes(period: str, client_code: str, answers: Mapping[tuple[str, str], str]) -> Gstr1Overview:
+    """Record the operator's answers about a client's notes to unregistered buyers, then check the bills again.
+
+    `answers` maps ``(document type, number)`` to ``"Y"`` (the invoice the note corrects was above Rs 1,00,000 and to
+    another state, a B2CL invoice) or ``"N"``. This is for notes that were approved before they could be answered.
+    """
+    if not periods.is_period(period):
+        raise ValueError(f"'{period}' is not a period: use MM-YYYY, for example 11-2026.")
+    if any(answer not in {"Y", "N"} for answer in answers.values()):
+        raise ValueError("Each answer must be Y or N.")
+    code = client_code.strip().upper()
+    for row in _read_master():
+        gstin = row.get("gstin", "").strip().upper()
+        if row.get("client_code", "").strip().upper() == code and gstin:
+            note_origin.record_answers(BASE_DIR / f"{code}_{gstin}" / financial_year(period) / period, answers)
+    hygiene.run_hygiene_for_period(period, approved_only=True)
     return gstr1_overview(period)

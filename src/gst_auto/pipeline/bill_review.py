@@ -14,6 +14,7 @@ from gst_auto.core.log_config import setup_logging
 from gst_auto.core.periods import financial_year
 from gst_auto.core.workspace import CLIENTS_DIR
 from gst_auto.models import ReviewCounts
+from gst_auto.pipeline import note_origin
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -96,7 +97,7 @@ def decide_bill(
     if status not in {"APPROVED", "REJECTED"}:
         raise ValueError("status must be APPROVED or REJECTED")
 
-    for _, _, period_dir in _client_periods(period):
+    for _, gstin, period_dir in _client_periods(period):
         path = queue_path(period_dir / "02_Processed")
         if not path.exists():
             continue
@@ -105,6 +106,10 @@ def decide_bill(
         if not matches.any():
             continue
 
+        if status == "APPROVED":
+            # A note that cannot be placed in the GSTR-1 must be answered while the bill can still be edited
+            decided = {str(column): str(value) for column, value in queue.loc[matches].iloc[0].items()}
+            note_origin.refuse_unplaced_note(decided, gstin, period_dir.parents[1])
         queue.loc[matches, "approval_status"] = status
         queue.loc[matches, "operator"] = operator
         queue.loc[matches, "decided_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
