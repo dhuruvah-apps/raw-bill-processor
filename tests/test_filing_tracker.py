@@ -69,7 +69,9 @@ def iso(offset_days: int) -> str:
         ("12-2026", "GSTR1", "Monthly", GSTIN, date(2027, 1, 11)),
         ("12-2026", "GSTR3B", "Monthly", GSTIN, date(2027, 1, 20)),
         ("09-2026", "GSTR1", "QRMP", GSTIN, date(2026, 10, 13)),
-        ("10-2026", "GSTR1", "QRMP", GSTIN, date(2026, 11, 11)),
+        ("10-2026", "IFF", "QRMP", GSTIN, date(2026, 11, 13)),  # the optional invoice furnishing facility
+        ("10-2026", "PMT06", "QRMP", GSTIN, date(2026, 11, 25)),  # the monthly payment of a quarterly filer
+        ("11-2026", "PMT06", "Quarterly", GSTIN, date(2026, 12, 25)),
         ("09-2026", "GSTR3B", " qrmp ", GSTIN, date(2026, 10, 22)),
         ("09-2026", "GSTR3B", "QRMP", OTHER_STATE_GSTIN, date(2026, 10, 24)),
         ("09-2026", "GSTR3B", "Monthly", OTHER_STATE_GSTIN, date(2026, 10, 20)),
@@ -130,17 +132,51 @@ def test_sync_filing_register_creates_row_per_client_period_and_return(tracker: 
 
     path = tracker.reports / "annual" / FY / f"filing_register_{FY}.csv"
     assert path.exists()
-    assert len(df) == 7  # monthly: 2x2, QRMP: GSTR1 only in 10-2026, both in 12-2026
+    assert len(df) == 8  # monthly: 2x2; QRMP: IFF and PMT-06 in 10-2026, GSTR-1 and GSTR-3B in the quarter-end 12-2026
     saved = read_register(tracker)
     assert list(saved.columns) == list(df.columns)
-    assert saved[saved["gstin"] == OTHER_STATE_GSTIN]["return_type"].tolist() == ["GSTR1", "GSTR1", "GSTR3B"]
+    assert saved[saved["gstin"] == OTHER_STATE_GSTIN]["return_type"].tolist() == ["IFF", "PMT06", "GSTR1", "GSTR3B"]
     assert (tracker.clients / f"C999_{GSTIN}" / FY / "10-2026" / "08_Filed_Acknowledgments").is_dir()
 
 
 def test_a_quarterly_client_gets_the_same_returns_as_a_qrmp_one(tracker: Workspace) -> None:
     df = ft.sync_filing_register([client("Quarterly", OTHER_STATE_GSTIN, "C998")], ["10-2026", "12-2026"])
 
-    assert df["return_type"].tolist() == ["GSTR1", "GSTR1", "GSTR3B"]  # GSTR-3B only in the quarter-end month
+    assert df["return_type"].tolist() == ["IFF", "PMT06", "GSTR1", "GSTR3B"]  # no monthly GSTR-1 in the other months
+
+
+@pytest.mark.parametrize(
+    ("freq", "month", "expected"),
+    [("Monthly", 10, ["GSTR1", "GSTR3B"]), ("QRMP", 10, ["IFF", "PMT06"]), ("Quarterly", 11, ["IFF", "PMT06"]),
+     ("QRMP", 12, ["GSTR1", "GSTR3B"]), ("Quarterly", 3, ["GSTR1", "GSTR3B"])],
+)
+def test_the_returns_of_a_month(freq: str, month: int, expected: list[str]) -> None:
+    assert ft.returns_for(freq, month) == expected
+
+
+def test_the_optional_iff_and_the_conditional_payment_are_never_overdue_or_charged(tracker: Workspace) -> None:
+    df = ft.sync_filing_register([client("QRMP", GSTIN, "C998")], ["10-2026"])  # both were due in November
+
+    iff, pmt = register_row(df, "10-2026", "IFF"), register_row(df, "10-2026", "PMT06")
+    assert (iff["due_date"], iff["filing_status"], iff["late_fee_rs"]) == ("2026-11-13", "OPTIONAL", "0.00")
+    assert (pmt["due_date"], pmt["filing_status"], pmt["late_fee_rs"], pmt["interest_rs"]) == (
+        "2026-11-25", "PAY_IF_DUE", "0.00", "0.00")
+    assert not ft.is_unfiled("OPTIONAL") and not ft.is_unfiled("PAY_IF_DUE") and not ft.is_unfiled("FILED_LATE")
+    assert ft.is_unfiled("PENDING") and ft.is_unfiled("OVERDUE")
+
+    ft.log_arn_entry(GSTIN, "10-2026", "IFF", "ab123", "2026-11-12")
+    assert register_row(ft.sync_filing_register([client("QRMP", GSTIN, "C998")], ["10-2026"]), "10-2026", "IFF")[
+        "filing_status"] == "FILED_ON_TIME"
+
+
+def test_a_monthly_gstr1_row_listed_for_a_quarterly_client_before_is_dropped_unless_it_was_filed(tracker: Workspace) -> None:
+    ft.sync_filing_register([client("Monthly")], ["10-2026", "11-2026"])  # the client was filed as monthly at first
+    ft.log_arn_entry(GSTIN, "11-2026", "GSTR1", "AB999", "2026-12-10")
+
+    df = ft.sync_filing_register([client("QRMP")], ["10-2026", "11-2026"])
+
+    assert df["return_type"].tolist() == ["IFF", "PMT06", "GSTR1", "IFF", "PMT06"]
+    assert df[df["return_type"] == "GSTR1"]["arn"].tolist() == ["AB999"]  # kept: an acknowledgement was recorded on it
 
 
 def test_sync_filing_register_statuses_and_late_fees(tracker: Workspace) -> None:

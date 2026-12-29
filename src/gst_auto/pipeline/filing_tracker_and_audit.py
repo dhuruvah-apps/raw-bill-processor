@@ -22,6 +22,7 @@ MASTER_CSV = data_paths.data_file("client_master.csv")
 DEFAULT_PERIOD = "11-2026"
 
 QRMP_QUARTER_END_MONTHS = {6, 9, 12, 3}
+NOT_REQUIRED = {"IFF": "OPTIONAL", "PMT06": "PAY_IF_DUE"}  # returns that carry no duty to file, and their status
 QRMP_GROUP1_STATES = {"33", "32", "29", "36", "37", "34", "35", "31", "27", "24", "22", "23", "30", "26"}
 
 class PeriodMetrics(TypedDict):
@@ -93,6 +94,10 @@ def get_statutory_due_date(period: str, return_type: str, freq: str, gstin: str)
     is_qrmp = periods.is_quarterly(freq)
     state_code = gstin[:2]
 
+    if return_type == "IFF":
+        return date(next_y, next_m, 13)
+    if return_type == "PMT06":
+        return date(next_y, next_m, 25)
     if return_type == "GSTR1":
         day = 13 if (is_qrmp and m in QRMP_QUARTER_END_MONTHS) else 11
         return date(next_y, next_m, day)
@@ -102,6 +107,21 @@ def get_statutory_due_date(period: str, return_type: str, freq: str, gstin: str)
     else:
         day = 20
     return date(next_y, next_m, day)
+
+
+def returns_for(freq: str, month: int) -> list[str]:
+    """The returns a client has for a month. A monthly filer has GSTR-1 and GSTR-3B. A quarterly (QRMP) filer has
+    the quarter's GSTR-1 and GSTR-3B in the month the quarter ends, and in the other two months only the optional
+    IFF and the PMT-06 payment."""
+    if not periods.is_quarterly(freq) or month in QRMP_QUARTER_END_MONTHS:
+        return ["GSTR1", "GSTR3B"]
+    return ["IFF", "PMT06"]
+
+
+def is_unfiled(status: str) -> bool:
+    """Whether a return in the register still has to be filed. IFF is optional and PMT-06 is paid only when tax is
+    due, so neither counts as unfiled (or overdue) until an acknowledgement is recorded."""
+    return not status.startswith("FILED") and status not in NOT_REQUIRED.values()
 
 def calculate_late_fee_and_interest(
     due_dt: date,
@@ -215,7 +235,12 @@ def sync_filing_register(clients: list[dict[str, str]], target_periods: list[str
 
         for period in target_periods:
             m_int = int(period.split("-")[0])
-            ret_types = ["GSTR1", "GSTR3B"] if (not periods.is_quarterly(freq) or m_int in QRMP_QUARTER_END_MONTHS) else ["GSTR1"]
+            ret_types = returns_for(freq, m_int)
+            # An earlier version listed a monthly GSTR-1 for every month of a quarterly filer. Drop the rows that no
+            # longer apply, unless an acknowledgement was recorded on them.
+            for stale in [key for key in existing if key[:2] == (gstin, period) and key[2] not in ret_types]:
+                if not existing[stale].get("arn", "").strip() and not existing[stale].get("filed_date", "").strip():
+                    del existing[stale]
             metrics = load_period_metrics(code, gstin, period)
 
             ack_dir = BASE_DIR / f"{code}_{gstin}" / financial_year(period) / period / "08_Filed_Acknowledgments"
@@ -266,12 +291,16 @@ def sync_filing_register(clients: list[dict[str, str]], target_periods: list[str
                     net_cash_payable=cash_val,
                     ref_date=today,
                 )
+                if rt in NOT_REQUIRED:  # no late fee; an IFF cannot be late, and PMT-06 interest is not worked out here
+                    late_fee = interest = 0.0
                 rec["delay_days"] = str(delay_days)
                 rec["late_fee_rs"] = f"{late_fee:.2f}"
                 rec["interest_rs"] = f"{interest:.2f}"
 
                 if arn_val:
                     rec["filing_status"] = "FILED_LATE" if delay_days > 0 else "FILED_ON_TIME"
+                elif rt in NOT_REQUIRED:
+                    rec["filing_status"] = NOT_REQUIRED[rt]
                 elif today > due_dt:
                     rec["filing_status"] = "OVERDUE"
                 elif rt == "GSTR3B" and metrics["client_approved"]:
@@ -678,7 +707,7 @@ def generate_annual_gstr9_audit(
 
         c_reg = reg_df[reg_df["gstin"] == gstin]
         filed_cnt = int(c_reg["filing_status"].str.startswith("FILED").sum())
-        pending_cnt = int((~c_reg["filing_status"].str.startswith("FILED")).sum())
+        pending_cnt = int(c_reg["filing_status"].apply(is_unfiled).sum())
         tot_late_fee = round(pd.to_numeric(c_reg["late_fee_rs"], errors="coerce").fillna(0).sum(), 2)
         tot_interest = round(pd.to_numeric(c_reg["interest_rs"], errors="coerce").fillna(0).sum(), 2)
         open_notices = int((notices_df["gstin"] == gstin).sum() - ((notices_df["gstin"] == gstin) & (notices_df["sla_status"] == "REPLIED_CLOSED")).sum()) if not notices_df.empty else 0

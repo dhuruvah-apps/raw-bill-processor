@@ -41,7 +41,7 @@ if TYPE_CHECKING:
 
 RETURN_COLUMNS = ("client", "ft_return", "ft_due", "ft_status", "ft_arn", "ft_filed_on", "ft_late_fee")
 NOTICE_COLUMNS = ("client", "ft_form", "ft_reference", "ft_reply_due", "ft_status", "ft_demand", "ft_reply_arn")
-RETURN_NAMES = {"GSTR1": "GSTR-1", "GSTR3B": "GSTR-3B"}
+RETURN_NAMES = {"GSTR1": "GSTR-1", "GSTR3B": "GSTR-3B", "IFF": "IFF", "PMT06": "PMT-06"}
 FILING_STATUS_KEYS = {
     "PENDING": "ft_st_pending",
     "OVERDUE": "ft_st_overdue",
@@ -49,6 +49,8 @@ FILING_STATUS_KEYS = {
     "FILED_LATE": "ft_st_late",
     "READY_CLIENT_APPROVED": "ft_st_ready",
     "READY_SNAPSHOT_FROZEN": "ft_st_ready",
+    "OPTIONAL": "ft_st_optional",
+    "PAY_IF_DUE": "ft_st_pay_if_due",
 }
 URGENT_DAYS = 7
 DATE_FORMAT = "yyyy-MM-dd"
@@ -313,7 +315,7 @@ class FilingTrackerDialog(QDialog):
             ],
         )
         open_notices = [n for n in notices if n.is_open]
-        to_file = [f for f in filings if not f.status.startswith("FILED")]
+        to_file = [f for f in filings if tracker.is_unfiled(f.status)]
         self.summary.setText(text(
             "ft_summary", language, pending=len(to_file), overdue=sum(f.status == "OVERDUE" for f in filings),
             open=len(open_notices), urgent=sum(n.days_remaining <= URGENT_DAYS for n in open_notices),

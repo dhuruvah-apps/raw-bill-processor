@@ -96,6 +96,10 @@ def notice(status: str) -> NoticeRow:
             intake_status.READY, ReviewCounts(0, 4, 0), 0, [filing("FILED_ON_TIME")], [notice("REPLIED_CLOSED")],
             (po.DONE, po.NOTHING, 0), id="a replied notice is closed",
         ),
+        pytest.param(
+            intake_status.READY, ReviewCounts(0, 4, 0), 0, [filing("OPTIONAL", "IFF"), filing("PAY_IF_DUE", "PMT06")], [],
+            (po.DONE, po.NOTHING, 0), id="an optional IFF and a conditional payment are not returns to file",
+        ),
     ],
 )
 def test_the_first_thing_that_needs_doing_is_chosen(

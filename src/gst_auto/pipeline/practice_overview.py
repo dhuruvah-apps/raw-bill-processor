@@ -55,7 +55,7 @@ def next_step(
     open_notices = [notice for notice in notices if notice.is_open]
     urgent_notices = [notice for notice in open_notices if notice.status.startswith(URGENT_NOTICE)]
     overdue = [filing for filing in filings if filing.status == "OVERDUE"]
-    unfiled = [filing for filing in filings if not filing.status.startswith("FILED")]
+    unfiled = [filing for filing in filings if filing_tracker_and_audit.is_unfiled(filing.status)]
 
     if urgent_notices:
         return URGENT, REPLY_NOTICE, len(urgent_notices)

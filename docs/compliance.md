@@ -188,15 +188,23 @@ frozen snapshot makes the Filing Tracker show GSTR-1 as **Ready to file** and th
 Compliance > **Filing Tracker & Notices...** keeps track of the returns that are due and of GST notices that need a
 reply. It uses the period at the top of the window, and the financial year (April to March) it belongs to.
 
-**Returns tab.** For every client, the GSTR-1 and GSTR-3B of the period (a quarterly, QRMP client has a
-GSTR-3B only in the quarter-end months) with the **due date**, the **status** and the late fee:
+**Returns tab.** For every client, the returns of the period with the **due date**, the **status** and the late fee. A
+monthly client has a GSTR-1 (due the 11th of the next month) and a GSTR-3B (the 20th). A quarterly (QRMP) client has,
+in the quarter-end months (June, September, December and March), the quarter's GSTR-1 (the 13th) and GSTR-3B (the
+22nd or the 24th, by state). In the other two months of each quarter it has no GSTR-1 and GSTR-3B; instead the tab
+lists the **IFF** (the optional invoice furnishing facility, due the 13th) and the **PMT-06** (the payment of the
+month's tax, due the 25th):
 
 - **Pending**: not filed yet and not yet due. **Overdue** (highlighted): not filed and past the due date.
 - **Filed on time** or **Filed late**: once an ARN is recorded.
+- **Optional** (IFF) and **Pay if tax is due** (PMT-06): never overdue and never charged a late fee, and not counted
+  as returns still to file, because the IFF is voluntary and PMT-06 is needed only when there is tax to pay. The tracker
+  does not know the tax payable, so check it yourself; record the acknowledgement or challan number when you use them.
 
 When a client files, select the row and choose **Record Filing...**, then enter the ARN from the portal
 acknowledgement and the date it was filed (not a future date). The late fee is worked out from the due date and
-the filing date (Rs. 50 a day, Rs. 20 for a nil return, up to Rs. 5,000, or Rs. 500 when nil). Interest is not
+the filing date (Rs. 50 a day, Rs. 20 for a nil return, up to Rs. 5,000, or Rs. 500 when nil). This does not
+yet depend on the client's turnover. Interest is not
 shown, because it depends on the tax payable, which this app does not work out.
 
 **Notices tab.** Notices received on the GST portal (ASMT-10, DRC-01, DRC-01A, REG-17, RFD-08, summons and others):
