@@ -48,6 +48,7 @@ Every extracted bill is checked before it reaches the operator. There are two ou
 | Line items do not add up to the taxable value | **Review note** `[TOTALS]` |
 | A line item's GST rate is not a standard rate (0, 0.1, 0.25, 1, 1.5, 3, 5, 6, 7.5, 12, 18, 28, 40%) | **Review note** `[RATE]` |
 | A GSTIN on the bill is almost, or has the same PAN as, the client's | **Review note** `[CLIENT]` |
+| A GST rate or HSN/SAC was filled in from the item name (for example "cake" as 5%) because the bill shows none | **Review note** `[INFERRED]`. The bill **cannot be approved** until you have checked it |
 
 **GSTIN auto-fix.** OCR often confuses look-alike characters (`O`/`0`, `I`/`1`, `B`/`8`, `S`/`5`, `Z`/`2`,
 `G`/`6`). When a GSTIN fails its check character, the app tries swapping those characters and uses the result
@@ -82,6 +83,13 @@ In the desktop app, enter the **Period** (for example `11-2026`) and your **Oper
 **Recalculate Amounts from Items** (on the Line items tab) fills the taxable value, taxes and total from the
 lines and their GST rates, splitting the tax as CGST + SGST or IGST to suit the place of supply. If you edit
 the lines but not the taxable value, the taxable value is taken from the lines when you save.
+
+**Guessed rates and codes.** Where a bill shows no GST rate or HSN/SAC for an item, the tool may fill one in from
+the item name. Such a bill carries an `[INFERRED]` note naming the items, and **Approve is refused** until you open
+**Edit Bill**, check the rate and HSN/SAC of those items (correct them if needed), tick *I checked the GST rates and
+HSN/SAC codes that were guessed from the item names* and save. Ticking the box on its own is enough when the guess was
+right. The check is recorded in the edit log. Rejecting a bill never needs it, and a held bill keeps the note when
+it is released.
 
 **Rules.** The Tally export and GSTR-1 depend on a consistent bill, so a save is refused, with the reasons
 listed, when:

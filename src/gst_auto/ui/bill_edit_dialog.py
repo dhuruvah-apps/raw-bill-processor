@@ -5,6 +5,7 @@ from dataclasses import asdict
 from typing import TYPE_CHECKING
 
 from PySide6.QtWidgets import (
+    QCheckBox,
     QComboBox,
     QDialog,
     QDialogButtonBox,
@@ -22,7 +23,8 @@ from PySide6.QtWidgets import (
 )
 
 from gst_auto.pipeline import bill_amounts
-from gst_auto.pipeline.bill_checks import NOTE_SEPARATOR
+from gst_auto.pipeline.bill_checks import NOTE_SEPARATOR, has_guess
+from gst_auto.pipeline.bill_edit import CONFIRM_GUESS
 from gst_auto.ui.tones import notice_style
 from gst_auto.ui.translations import text
 
@@ -103,6 +105,11 @@ class BillEditDialog(QDialog):
             heading.setWordWrap(True)
             heading.setStyleSheet(notice_style())
             layout.addWidget(heading)
+        self.guess_box: QCheckBox | None = None
+        if has_guess(bill.review_notes):
+            # Approval is refused until the operator has looked at the rates and codes the tool guessed
+            self.guess_box = QCheckBox(text("guess_confirm", language))
+            layout.addWidget(self.guess_box)
 
         self.inputs: dict[str, QLineEdit] = {}
         self.against_combo: QComboBox | None = None  # only for a note to an unregistered buyer
@@ -192,6 +199,8 @@ class BillEditDialog(QDialog):
             values["supply_direction"] = self.direction_combo.currentText()
         if self.against_combo is not None:
             values["against_b2cl"] = str(self.against_combo.currentData())
+        if self.guess_box is not None and self.guess_box.isChecked():
+            values[CONFIRM_GUESS] = "Y"
         return values
 
     def items(self) -> list[dict[str, str]]:

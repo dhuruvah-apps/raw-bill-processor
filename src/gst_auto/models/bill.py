@@ -132,6 +132,7 @@ class Bill:
     original_invoice_no: str = ""  # a credit or debit note: the invoice it corrects, as printed on the note
     original_invoice_date: str = ""
     against_b2cl: str = ""  # a note to an unregistered buyer: "Y" when the original was a B2CL invoice, "N" when not, "" unknown
+    guessed_items: str = ""  # items whose GST rate or HSN/SAC was taken from their name; only known while a bill is read
 
     @classmethod
     def from_row(cls, row: Mapping[str, object]) -> Bill:
@@ -155,6 +156,7 @@ class Bill:
             buyer_gstin=text("buyer_gstin"), seller_name=text("seller_name"), buyer_name=text("buyer_name"),
             discount=as_number(row.get("discount")), original_invoice_no=text("original_invoice_no"),
             original_invoice_date=text("original_invoice_date"), against_b2cl=text("against_b2cl").upper(),
+            guessed_items=text("guessed_items"),
         )
 
     def to_row(self, columns: Iterable[str] | None = None) -> dict[str, str]:

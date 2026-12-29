@@ -616,6 +616,33 @@ def test_a_credit_note_keeps_the_invoice_it_names(period: Period, monkeypatch: p
     assert row["against_b2cl"] == ""  # not known yet: the operator or the lookup decides
 
 
+def test_rates_and_codes_guessed_from_item_names_are_flagged_until_the_operator_checks(
+    period: Period, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def read(name: str, items: list[dict[str, object]]) -> pd.Series[Any]:
+        extracted = {
+            "voucher_type": "INV", "seller_name": "SHOP", "buyer_name": "Rohit", "supply_direction": "SALES",
+            "invoice_no": name, "invoice_date": "2026-11-22", "place_of_supply_printed": False, "grand_total": 1000,
+            "items": items,
+        }
+        monkeypatch.setattr(intake, "call_gemini_with_retry", lambda **_: extracted)
+        path = period.raw / f"{name}.png"
+        path.write_bytes(b"fake image")
+        intake.process_single_file(path)
+        frame = period.canonical()
+        return frame[frame["invoice_no"] == name].iloc[0]
+
+    guessed = read("G-1", [
+        {"item_description": "Choco Almond Cake", "quantity": 2, "rate": 450},
+        {"item_description": "Plain notebook", "quantity": 1, "rate": 100, "hsn_sac": "4820", "tax_rate": 12},
+    ])
+    printed = read("G-2", [{"item_description": "Choco Almond Cake", "quantity": 1, "rate": 900, "hsn_sac": "1905", "tax_rate": 5}])
+
+    assert "[INFERRED]" in guessed["review_notes"] and "Choco Almond Cake" in guessed["review_notes"]
+    assert "Plain notebook" not in guessed["review_notes"]  # its rate and code are on the bill
+    assert "[INFERRED]" not in printed["review_notes"]
+
+
 def test_sales_order_uses_buyer_name_and_enriches_each_item(
     period: Period,
     monkeypatch: pytest.MonkeyPatch,

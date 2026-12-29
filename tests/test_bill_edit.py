@@ -125,6 +125,44 @@ def test_the_invoice_a_note_corrects_and_the_answer_about_it_are_saved_in_both_f
         bill_edit.update_bill("11-2026", bill_hash, {"against_b2cl": "perhaps"})
 
 
+def test_a_guess_must_be_confirmed_before_the_bill_can_be_approved(processed: Path) -> None:
+    bill_hash = _hash(OTHER_VENDOR, "INV-2")
+    guess = "[INFERRED] The GST rate or HSN/SAC of Cake was guessed from the item name, not read from the bill."
+    for name in ("canonical_ready.csv", "bill_approval_queue.csv"):
+        frame = _read(processed / name)
+        frame.loc[frame["invoice_no"] == "INV-2", "review_notes"] = f"[TOTALS] keep me | {guess}"
+        frame.to_csv(processed / name, index=False)
+
+    with pytest.raises(ValueError, match="guessed from the item names"):
+        bill_review.decide_bill("11-2026", bill_hash, "APPROVED", "Tester")
+    assert bill_review.decide_bill("11-2026", bill_hash, "REJECTED", "Tester", "wrong")  # rejecting is always allowed
+    queue = _read(processed / "bill_approval_queue.csv")
+    queue.loc[queue["invoice_no"] == "INV-2", "approval_status"] = "PENDING"
+    queue.to_csv(processed / "bill_approval_queue.csv", index=False)
+
+    # saving without the confirmation changes nothing about the guess
+    bill_edit.update_bill("11-2026", bill_hash, {"counterparty_name": "Other Vendor"})
+    assert "[INFERRED]" in _read(processed / "canonical_ready.csv").query("invoice_no == 'INV-2'").iloc[0]["review_notes"]
+
+    assert bill_edit.update_bill("11-2026", bill_hash, {"confirm_guess": "Y"}, "Tester") == bill_hash
+    for name in ("canonical_ready.csv", "bill_approval_queue.csv"):
+        notes = _read(processed / name).query("invoice_no == 'INV-2'").iloc[0]["review_notes"]
+        assert "[INFERRED]" not in notes and "[TOTALS] keep me" in notes  # only the guess is cleared
+    log = _read(processed / bill_edit.EDIT_LOG)
+    assert ("rate_and_hsn_checked", "Y") in set(zip(log["field"], log["new_value"], strict=True))
+    assert bill_review.decide_bill("11-2026", bill_hash, "APPROVED", "Tester")
+
+
+def test_confirming_with_nothing_guessed_changes_nothing(processed: Path) -> None:
+    bill_hash = _hash(OTHER_VENDOR, "INV-2")
+    before = (processed / "canonical_ready.csv").read_bytes()
+
+    assert bill_edit.update_bill("11-2026", bill_hash, {"confirm_guess": "Y"}) == bill_hash
+
+    assert (processed / "canonical_ready.csv").read_bytes() == before
+    assert not (processed / bill_edit.EDIT_LOG).exists()
+
+
 def test_nothing_is_written_when_nothing_changed(processed: Path) -> None:
     bill_hash = _hash(OTHER_VENDOR, "INV-2")
     before = (processed / "canonical_ready.csv").read_bytes()

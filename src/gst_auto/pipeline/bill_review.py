@@ -15,6 +15,7 @@ from gst_auto.core.periods import financial_year
 from gst_auto.core.workspace import CLIENTS_DIR
 from gst_auto.models import ReviewCounts
 from gst_auto.pipeline import note_origin
+from gst_auto.pipeline.bill_checks import has_guess
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -107,8 +108,13 @@ def decide_bill(
             continue
 
         if status == "APPROVED":
-            # A note that cannot be placed in the GSTR-1 must be answered while the bill can still be edited
             decided = {str(column): str(value) for column, value in queue.loc[matches].iloc[0].items()}
+            if has_guess(decided.get("review_notes", "")):
+                raise ValueError(
+                    "The GST rate or HSN/SAC of this bill was guessed from the item names, not read from the bill. "
+                    "Open Edit Bill, check them, tick the confirmation and save; then approve it."
+                )
+            # A note that cannot be placed in the GSTR-1 must be answered while the bill can still be edited
             note_origin.refuse_unplaced_note(decided, gstin, period_dir.parents[1])
         queue.loc[matches, "approval_status"] = status
         queue.loc[matches, "operator"] = operator

@@ -20,6 +20,7 @@ from gst_auto.models import Bill, as_text
 NOTE_SEPARATOR = " | "
 IDENTITY_TAGS = ("[GSTIN]", "[DATE]", "[FIXED]")  # notes that depend on the details an operator can edit
 AMOUNT_TAGS = ("[TOTALS]", "[RATE]")  # notes that depend on the amounts and items an operator can edit
+GUESS_TAG = "[INFERRED]"  # a GST rate or HSN/SAC was guessed from an item name; cleared only by the operator's check
 CLOSE_GSTIN_RATIO = 0.85  # a GSTIN this similar to the client's is probably a misread of it
 ITEM_TOTAL_TOLERANCE = 2.0
 ITEM_TOTAL_TOLERANCE_PCT = 0.005
@@ -104,11 +105,31 @@ def amount_notes(bill: Bill) -> list[str]:
     return notes
 
 
+def guess_note(bill: Bill) -> str:
+    """The note for items whose GST rate or HSN/SAC was guessed from their name (empty when none was)."""
+    if not bill.guessed_items:
+        return ""
+    return (
+        f"{GUESS_TAG} The GST rate or HSN/SAC of {bill.guessed_items} was guessed from the item name, not read from "
+        "the bill. Check it in Edit Bill and confirm before approving."
+    )
+
+
+def has_guess(notes: str) -> bool:
+    """Whether review notes still hold an unconfirmed guess."""
+    return any(note.startswith(GUESS_TAG) for note in notes.split(NOTE_SEPARATOR))
+
+
+def without_guess(notes: str) -> str:
+    """The review notes without the guess note: the operator has checked the rates and codes."""
+    return NOTE_SEPARATOR.join(note for note in notes.split(NOTE_SEPARATOR) if note and not note.startswith(GUESS_TAG))
+
+
 def review_notes(bill: Bill, gstin_note: str = "") -> str:
     """All review notes for a bill, joined for storing in one column. `gstin_note` is the note from an
     automatic GSTIN fix, if one was made."""
     _, client_note = client_match(bill)
-    parts = [gstin_note, client_note, *identity_notes(bill), *amount_notes(bill)]
+    parts = [gstin_note, client_note, guess_note(bill), *identity_notes(bill), *amount_notes(bill)]
     return NOTE_SEPARATOR.join(part for part in parts if part)
 
 

@@ -223,6 +223,19 @@ def test_a_corrected_bill_is_released_with_a_note_and_stops_blocking(clients: Wo
     assert bill_review.queue_processed_bills(PERIOD)
 
 
+def test_a_guess_noted_on_a_held_bill_stays_after_release_until_the_operator_confirms(clients: Workspace) -> None:
+    guess = "[INFERRED] The GST rate or HSN/SAC of Cake was guessed from the item name, not read from the bill."
+    unchecked, checked = held_row("A-1", review_notes=guess), held_row("A-2", review_notes=guess)
+    write_held(clients, CLIENT_A, unchecked, checked)
+
+    exception_review.release_exception(PERIOD, "C999", unchecked["record_hash"], {}, "Op")
+    exception_review.release_exception(PERIOD, "C999", checked["record_hash"], {"confirm_guess": "Y"}, "Op")
+
+    released = canonical(clients, CLIENT_A).set_index("invoice_no")["review_notes"]
+    assert guess in released["A-1"]
+    assert "[INFERRED]" not in released["A-2"] and "[RELEASED]" in released["A-2"]
+
+
 def test_a_bill_that_still_fails_is_refused_with_every_remaining_reason(clients: Workspace) -> None:
     row = held_row("", taxable_value="0", grand_total="180", exception_reason="MISSING_INVOICE_NO; ZERO_OR_NEGATIVE_TAXABLE")
     folder = write_held(clients, CLIENT_A, row)

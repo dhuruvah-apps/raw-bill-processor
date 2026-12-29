@@ -204,6 +204,22 @@ def test_edit_dialog_shows_the_amounts_and_line_items(monkeypatch: pytest.Monkey
     assert app is not None
 
 
+def test_edit_dialog_asks_the_operator_to_confirm_rates_and_codes_that_were_guessed(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    app = QApplication.instance() or QApplication([])
+    guessed = replace(EDIT_BILL, review_notes="[INFERRED] The GST rate or HSN/SAC of Cake was guessed from the item name.")
+
+    dialog = BillEditDialog(guessed, "en", lambda _c, _i: None, notes=guessed.review_notes)
+
+    assert dialog.guess_box is not None
+    assert dialog.guess_box.text() == "I checked the GST rates and HSN/SAC codes that were guessed from the item names"
+    assert "confirm_guess" not in dialog.values()  # not ticked: nothing is confirmed
+    dialog.guess_box.setChecked(True)
+    assert dialog.values()["confirm_guess"] == "Y"
+    assert BillEditDialog(EDIT_BILL, "en", lambda _c, _i: None).guess_box is None
+    assert app is not None
+
+
 def test_edit_dialog_asks_about_the_invoice_of_a_note_to_an_unregistered_buyer(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
     app = QApplication.instance() or QApplication([])

@@ -536,11 +536,14 @@ def enrich_bill_row(row: pd.Series[Any], client_gstin: str) -> pd.Series[Any]:
     enriched["pos_state_code"] = pos_state
 
     items = _items_from_row(row)
+    guessed: list[str] = []  # items whose GST rate or HSN/SAC came from the item name, not from the bill
     hsn_sac = _clean_text(row.get("hsn_sac"))
+    hsn_guessed = False
     if not hsn_sac:
         hsn_sac = next((_clean_text(item.get("hsn_sac")) for item in items if _clean_text(item.get("hsn_sac"))), "")
     if not hsn_sac:
         hsn_sac = next((infer_hsn_sac(item.get("item_description")) for item in items if infer_hsn_sac(item.get("item_description"))), "")
+        hsn_guessed = bool(hsn_sac)
     enriched["hsn_sac"] = hsn_sac
 
     taxable = _number(row.get("taxable_value"))
@@ -585,12 +588,19 @@ def enrich_bill_row(row: pd.Series[Any], client_gstin: str) -> pd.Series[Any]:
     for item in items:
         item.setdefault("item_description", "Bill item")
         item["item_description"] = _clean_text(item.get("item_description")) or "Bill item"
-        item["hsn_sac"] = _clean_text(item.get("hsn_sac")) or infer_hsn_sac(item.get("item_description")) or hsn_sac
+        description = item["item_description"]
+        printed_hsn, printed_rate = _clean_text(item.get("hsn_sac")), _number(item.get("tax_rate"))
+        hinted_hsn = "" if printed_hsn else infer_hsn_sac(description)
+        hinted_rate = 0.0 if printed_rate else infer_tax_rate(description)
+        item["hsn_sac"] = printed_hsn or hinted_hsn or hsn_sac
         item["taxable_value"] = _item_taxable(item)
-        item["tax_rate"] = _number(item.get("tax_rate")) or infer_tax_rate(item.get("item_description")) or tax_rate
+        item["tax_rate"] = printed_rate or hinted_rate or tax_rate
+        if hinted_hsn or hinted_rate or (hsn_guessed and not printed_hsn):
+            guessed.append(description)
         for name in ["cgst", "sgst", "igst", "cess"]:
             item[name] = _number(item.get(name))
     enriched["items_json"] = json.dumps(items, ensure_ascii=False, default=str)
+    enriched["guessed_items"] = "; ".join(dict.fromkeys(guessed))
     return enriched
 
 def process_single_file(file_path: Path) -> None:

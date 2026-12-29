@@ -22,7 +22,7 @@ import pandas as pd
 from gst_auto.core import exceptions_util
 from gst_auto.models import Bill, HeldBill, MoveResult
 from gst_auto.pipeline import bill_edit, bill_review, intake
-from gst_auto.pipeline.bill_checks import NOTE_SEPARATOR, review_notes
+from gst_auto.pipeline.bill_checks import GUESS_TAG, NOTE_SEPARATOR, review_notes
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -185,10 +185,12 @@ def _canonical_hashes(canonical_file: Path) -> set[str]:
     return set(pd.read_csv(canonical_file, dtype=str, keep_default_na=False)["record_hash"])
 
 
-def _processed_row(bill: Bill, note: str) -> pd.DataFrame:
-    """A held bill in the shape of a processed bill, with `note` first among its review notes."""
+def _processed_row(bill: Bill, note: str, *, checked: bool = False) -> pd.DataFrame:
+    """A held bill in the shape of a processed bill, with `note` first among its review notes. A note that rates or
+    codes were guessed from item names stays until the operator has checked them (`checked`)."""
     final = bill.to_row(intake.CANONICAL_COLUMNS)
-    final["review_notes"] = NOTE_SEPARATOR.join(part for part in (note, review_notes(bill)) if part)
+    guessed = [] if checked else [n for n in bill.review_notes.split(NOTE_SEPARATOR) if n.startswith(GUESS_TAG)]
+    final["review_notes"] = NOTE_SEPARATOR.join(part for part in (note, *guessed, review_notes(bill)) if part)
     return pd.DataFrame([final])
 
 
@@ -208,6 +210,7 @@ def release_exception(
     wrong and nothing changes. A bill that is for a different client cannot be released: move or discard it.
     """
     held = _locate(period, client_code, record_hash)
+    changes, checked = bill_edit.split_confirmation(changes)
     period_dir = held.period_dir
     canonical_file = period_dir / PROCESSED_DIR / "canonical_ready.csv"
     taken = _canonical_hashes(canonical_file)
@@ -227,7 +230,7 @@ def release_exception(
 
     note = f"[RELEASED] Was held back ({held.reason_text}). Corrected and released by {operator or 'an operator'}."
     canonical_file.parent.mkdir(parents=True, exist_ok=True)
-    intake.append_deduplicated_csv(canonical_file, _processed_row(updated, note))
+    intake.append_deduplicated_csv(canonical_file, _processed_row(updated, note, checked=checked))
     exceptions_util.drop_intake_exception(period_dir / EXCEPTIONS_DIR, record_hash)
     _log_bill(
         period_dir, operator, "RELEASED", held.bill, client_code=client_code, original_reason=held.exception_reason,

@@ -20,7 +20,7 @@ import pandas as pd
 from gst_auto.core.gstin import GSTIN_REGEX, VALID_STATE_CODES
 from gst_auto.models import Bill, LineItem, PreparedEdit
 from gst_auto.pipeline import bill_amounts, bill_review
-from gst_auto.pipeline.bill_checks import refresh_notes
+from gst_auto.pipeline.bill_checks import has_guess, refresh_notes, without_guess
 from gst_auto.pipeline.intake import make_hash, parse_mixed_dates
 
 if TYPE_CHECKING:
@@ -37,8 +37,15 @@ AMOUNT_LABELS = {
     "grand_total": "Total",
 }
 EDIT_LOG = "bill_edits.csv"
+CONFIRM_GUESS = "confirm_guess"  # not a bill field: "Y" when the operator checked the rates and codes the tool guessed
 EDIT_LOG_COLUMNS = ["edited_at", "operator", "old_hash", "new_hash", "field", "old_value", "new_value"]
 NUMBER_TOLERANCE = 0.005
+
+
+def split_confirmation(changes: Mapping[str, str]) -> tuple[dict[str, str], bool]:
+    """The changes without the operator's confirmation, and whether they confirmed the guessed rates and codes."""
+    rest = {field: value for field, value in changes.items() if field != CONFIRM_GUESS}
+    return rest, changes.get(CONFIRM_GUESS, "").strip().upper().startswith("Y")
 
 
 def _clean_value(field: str, value: str) -> str:
@@ -246,6 +253,7 @@ def update_bill(
     for a value that is not acceptable, an inconsistent set of amounts, a bill that is no longer pending, or
     a correction that would duplicate another bill. Nothing is written in those cases.
     """
+    changes, confirmed = split_confirmation(changes)
     unknown = set(changes) - set(EDITABLE_FIELDS)
     if unknown:
         raise ValueError(f"These details cannot be edited: {', '.join(sorted(unknown))}")
@@ -272,13 +280,21 @@ def update_bill(
         current = Bill.from_row(stored)
 
         prepared = prepare_edit(current, changes, items, taken_hashes=set(canonical["record_hash"]))
-        if prepared is None:
+        checked = confirmed and has_guess(current.review_notes)  # the operator checked the guessed rates and codes
+        if prepared is None and not checked:
             return record_hash
-        cleaned, new_items, new_hash = prepared.cleaned, prepared.items, prepared.new_hash
+        cleaned = prepared.cleaned if prepared else {}
+        new_items = prepared.items if prepared else None
+        new_hash = prepared.new_hash if prepared else record_hash
         updated = replace(
-            prepared.updated,
-            review_notes=refresh_notes(current.review_notes, prepared.updated, include_amounts=prepared.money_changed),
+            prepared.updated if prepared else current,
+            review_notes=refresh_notes(
+                current.review_notes, prepared.updated if prepared else current,
+                include_amounts=bool(prepared and prepared.money_changed),
+            ),
         )
+        if checked:
+            updated = replace(updated, review_notes=without_guess(updated.review_notes))
         written = updated.to_row()
         columns = (*cleaned, "record_hash", "review_notes", *(("items_json",) if new_items is not None else ()))
         for frame, mask, path in ((canonical, in_canonical, canonical_file), (queue, in_queue, queue_file)):
@@ -292,6 +308,8 @@ def update_bill(
         logged = {field: (stored.get(field, ""), value) for field, value in cleaned.items()}
         if new_items is not None:
             logged["items_json"] = (stored.get("items_json", ""), written["items_json"])
+        if checked:
+            logged["rate_and_hsn_checked"] = ("", "Y")
         _log_edits(processed, [
             {
                 "edited_at": stamp, "operator": operator, "old_hash": record_hash, "new_hash": new_hash,
