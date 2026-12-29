@@ -223,6 +223,7 @@ class Gstr1Client:
     months: tuple[str, ...] = ()  # the periods this return covers: three for a quarterly filer in a quarter-end month
     iff_missing: tuple[str, ...] = ()  # months whose IFF is recorded as filed but whose IFF file is not imported
     iff_excluded: int = 0  # invoices and notes left out of Tables 4 to 9 because they were furnished through the IFF
+    quantity_check: tuple[str, ...] = ()  # B2B invoices above Rs 50,000 whose quantity or unit was filled in: to look at first
 
     @property
     def tax(self) -> float:

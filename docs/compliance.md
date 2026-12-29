@@ -116,10 +116,17 @@ built from, so a later change is noticed. Earlier versions are kept. **Freeze Al
 changed since freezing; freeze those one at a time on purpose.
 
 **Confirmation.** This tool cannot include **exports, SEZ supplies, nil-rated or exempt supplies, reverse charge,
-advances received, amendments of earlier returns, supplies through an e-commerce operator (Table 14) or supplies on
-which the e-commerce operator pays the tax (Table 15)**. Before anything is frozen you tick a box confirming that none
+advances received, amendments of earlier returns, supplies through an e-commerce operator (Table 14), supplies on
+which the e-commerce operator pays the tax (Table 15), or receipt, payment and refund vouchers and delivery challans**.
+Before anything is frozen you tick a box confirming that none
 of them apply to the clients being frozen, and the confirmation is stored with the snapshot. If any apply, prepare that
 client's GSTR-1 another way. The screen also lists, per client, the bills that are not approved yet: they are left out.
+
+**Documents in Table 13.** Table 13 lists the numbers of the documents issued. This tool builds three of the portal's
+document types: **1** invoices for outward supply, **4** debit notes and **5** credit notes. The others are not built
+yet (**2** inward supply from an unregistered person, **3** revised invoice, **6** receipt voucher, **7** payment
+voucher, **8** refund voucher, **9** to **12** delivery challans), which is why you confirm above that none were
+issued. Receipt and refund vouchers belong with advances (Table 11), which are not built either.
 
 **Bills dated before the period.** A bill dated in an earlier month of the same financial year is reported in the
 current period, and the confirmation says how many there are. From the **November** period on, a bill dated in an
@@ -168,7 +175,9 @@ for example 1801 for 18%). Table 12 is reported in two parts, **hsn_b2b** for sa
 **hsn_b2c** for the rest, with a row for each HSN code, unit and rate; credit notes are subtracted in the same row and
 debit notes added. Quantity and unit come from the bill's line items; services (HSN starting 99) are reported with
 unit NA and quantity 0, and where a goods line shows no quantity or no known unit, quantity 1 and unit OTH are filled
-in (the Executive Summary sheet of the review workbook counts how many lines were filled in).
+in (the Executive Summary sheet of the review workbook counts how many lines were filled in). For a **B2B invoice above
+Rs 50,000** that needed this, the freeze confirmation lists its number with a reminder to look at the bill first (a tax
+invoice should show the quantity). It is a warning only; nothing is blocked.
 
 **Quarterly (QRMP) clients.** A client whose filing frequency is *Quarterly* files one GSTR-1 for the quarter. Open
 **Prepare GSTR-1** for the quarter's last month (March, June, September or December): the client's approved sales of

@@ -321,6 +321,24 @@ def test_cgst_and_sgst_must_match_on_an_intra_state_bill() -> None:
         build(intra(sgst=95.0))
 
 
+def test_a_large_b2b_invoice_without_a_quantity_or_unit_is_listed_for_a_check_and_nothing_is_blocked() -> None:
+    bare = items_json({"item_description": "Goods", "hsn_sac": "847130", "tax_rate": 18, "taxable_value": 1000.0})
+    full = items_json(item(hsn="847130"))
+    rows = [
+        row("L-1", grand_total=50000.01, items_json=bare),  # above Rs 50,000, to a registered buyer, nothing assumed away
+        row("L-2", grand_total=50000.0, items_json=bare),  # not above it
+        row("L-3", grand_total=90000.0, items_json=full),  # quantity and unit are there
+        row("L-4", grand_total=90000.0, items_json=bare, counterparty_gstin="", pos_state_code="29"),  # an unregistered buyer
+        row("L-5", grand_total=90000.0, hsn_sac="998313", items_json=items_json(item(hsn="998313", unit="", quantity=0))),  # a service
+        row("L-6", grand_total=90000.0, voucher_type="CRN", items_json=bare),  # a note, not an invoice
+    ]
+    docs = gp.read_documents(pd.DataFrame(rows, columns=COLUMNS), CLIENT)
+
+    assert gp.quantity_check(docs) == ["L-1"]
+    payload, totals = gp.build_gstr1_payload(CLIENT, PERIOD, pd.DataFrame(rows, columns=COLUMNS))  # still reported, as before
+    assert totals["assumed_unit_lines"] >= 1 and payload["b2b"]
+
+
 # ---------- the financial year of a bill ----------
 def build_for(period: str, *rows: dict[str, object]) -> gp.Gstr1Totals:
     return gp.build_gstr1_payload(CLIENT, period, pd.DataFrame(list(rows), columns=COLUMNS))[1]

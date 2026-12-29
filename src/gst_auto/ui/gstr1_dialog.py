@@ -242,6 +242,10 @@ class Gstr1Dialog(QDialog):
             text("g1_client_line", language, client=f"{c.code} - {c.name}", taxable=f"{c.taxable:,.2f}", waiting=c.waiting)
             + (f" {text('g1_earlier_note', language, count=c.earlier_dated)}" if c.earlier_dated else "")
             + (f" {text('g1_iff_note', language, count=c.iff_excluded)}" if c.iff_excluded else "")
+            + (
+                f"\n{text('g1_quantity_note', language, numbers=', '.join(c.quantity_check[:MAX_NUMBERS_SHOWN]))}"
+                if c.quantity_check else ""
+            )
             for c in clients
         )
         box = QMessageBox(

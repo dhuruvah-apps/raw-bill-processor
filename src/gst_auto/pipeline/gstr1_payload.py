@@ -28,6 +28,7 @@ if TYPE_CHECKING:
 
 GSTN_VERSION = "GST3.2.5"
 B2CL_THRESHOLD = 100000.0  # an inter-state sale to an unregistered buyer above this invoice value is "B2C large"
+QUANTITY_CHECK_FROM = 50000.0  # a B2B invoice above this value should show a quantity and a unit
 DOC_NUMBERS = {"INV": 1, "DBN": 4, "CRN": 5}  # the document types of Table 13
 INVOICE_NUMBER = re.compile(r"[A-Za-z0-9/-]{1,16}")  # what the portal accepts as a document number
 HSN_LENGTHS = {4, 6, 8}
@@ -434,6 +435,16 @@ def invoice_key(number: str) -> str:
 def is_b2cl(doc: Gstr1Doc) -> bool:
     """An invoice to an unregistered buyer in another state, above Rs 1,00,000: reported as B2C large."""
     return doc.vtype == "INV" and not doc.cp_gstin and doc.inter_state and doc.value > B2CL_THRESHOLD
+
+
+def quantity_check(docs: list[Gstr1Doc]) -> list[str]:
+    """The numbers of B2B invoices above Rs 50,000 whose quantity or unit was not on the bill and was filled in (1 and
+    OTH). The return accepts that, but a tax invoice should show the quantity, so the operator is asked to look at the
+    bill first. It never blocks anything."""
+    return [
+        doc.number for doc in docs
+        if doc.vtype == "INV" and doc.cp_gstin and doc.value > QUANTITY_CHECK_FROM and any(line.assumed for line in doc.lines)
+    ]
 
 
 def b2cl_invoices(docs: list[Gstr1Doc]) -> dict[str, bool]:

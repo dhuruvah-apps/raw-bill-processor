@@ -1440,6 +1440,21 @@ def test_notes_that_need_an_answer_are_asked_one_by_one_and_nothing_is_saved_on_
     assert app is not None
 
 
+def test_a_large_b2b_bill_with_an_assumed_quantity_is_noted_in_the_freeze_confirmation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    app = QApplication.instance() or QApplication([])
+    dialog, _ = _g1_dialog(tmp_path)
+    ready = replace(dialog.overview.clients[3], quantity_check=("INV-1", "INV-2"))
+    asked = _confirm_with(monkeypatch, tick=False, button=QMessageBox.StandardButton.Cancel)
+
+    assert dialog._confirmed([ready]) is False
+
+    assert "Check the bill first" in asked[0] and "INV-1, INV-2" in asked[0] and "above Rs 50,000" in asked[0]
+    quiet = _confirm_with(monkeypatch, tick=False, button=QMessageBox.StandardButton.Cancel)
+    dialog._confirmed([dialog.overview.clients[3]])
+    assert "Check the bill first" not in quiet[0]  # nothing to check: no warning
+    assert app is not None
+
+
 def test_a_sales_file_that_cannot_be_read_is_explained_on_the_screen(tmp_path: Path) -> None:
     client = _g1_client("C1", "Broken Ltd", gstr1_builder.BLOCKED, tmp_path, problem="ValueError: bad date")
 
@@ -1505,6 +1520,7 @@ def test_nothing_is_frozen_until_the_box_is_ticked_and_ok_pressed(tmp_path: Path
     assert "Freeze GSTR-1 for 11-2026" in asked[0] and "Ready Ltd" in asked[0]
     assert "no exports, SEZ supplies, nil-rated or exempt supplies, reverse charge, advances received" in asked[0]
     assert "e-commerce operator" in asked[0]
+    assert "delivery challans" in asked[0] and "receipt, payment or refund vouchers" in asked[0]
     assert app is not None
 
 

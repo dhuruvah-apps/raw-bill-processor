@@ -25,6 +25,7 @@ from gst_auto.pipeline.gstr1_payload import (
     UnplacedNoteError,
     build_gstr1_payload,
     earlier_dated,
+    quantity_check,
     read_documents,
     series_ranges,
 )
@@ -182,6 +183,7 @@ def _client_state(row: dict[str, str], period: str) -> Gstr1Client | None:
     totals: Gstr1Totals | None = None
     gaps: tuple[SeriesRange, ...] = ()
     earlier = 0
+    to_check: tuple[str, ...] = ()
     unplaced: tuple[tuple[str, str], ...] = ()
     band = turnover.stored_band(row.get("turnover_band", ""))
     rules = rules_for_band(band, EIGHT_DIGIT_CSV, HSN_MASTER_JSON, SAC_MASTER_JSON)
@@ -201,6 +203,7 @@ def _client_state(row: dict[str, str], period: str) -> Gstr1Client | None:
         docs = read_documents(sales, gstin, period, rules=rules)
         gaps = tuple(series for series in series_ranges(docs) if series.missing)
         earlier = earlier_dated(docs, month_dirs[0][0])
+        to_check = tuple(quantity_check(docs))
     except UnplacedNoteError as exc:  # notes to unregistered buyers that the operator has to answer
         problem = str(exc)
         unplaced = tuple(exc.notes)
@@ -232,7 +235,7 @@ def _client_state(row: dict[str, str], period: str) -> Gstr1Client | None:
         frozen_at=str(latest.get("frozen_at", "")) if latest else "", folder=snap_dir, json_file=json_file,
         review_file=_review_file(json_file), gaps=gaps, earlier_dated=earlier, unplaced_notes=unplaced,
         turnover_band=band, band_missing=band_missing, months=tuple(month for month, _ in month_dirs) if quarterly else (),
-        iff_missing=iff_missing, iff_excluded=totals["iff_excluded"] if totals else 0,
+        iff_missing=iff_missing, iff_excluded=totals["iff_excluded"] if totals else 0, quantity_check=to_check,
     )
 
 
