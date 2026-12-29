@@ -5,7 +5,7 @@ by [git-cliff](https://git-cliff.org); do not edit it by hand.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
-## [3.9.0] - 2026-12-29
+## [4.0.0] - 2026-12-29
 
 ### Added
 
@@ -197,7 +197,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - **tally-export:** Implement Tally Prime XML export functionality
 - **tally-xml:** Build Tally XML structure for vouchers
 
-[3.9.0]: https://github.com/jaganathanb/raw-bill-processor/compare/v3.8.0...v3.9.0
+[4.0.0]: https://github.com/jaganathanb/raw-bill-processor/compare/v3.8.0...v4.0.0
 [3.8.0]: https://github.com/jaganathanb/raw-bill-processor/compare/v3.7.0...v3.8.0
 [3.7.0]: https://github.com/jaganathanb/raw-bill-processor/compare/v3.6.0...v3.7.0
 [3.6.0]: https://github.com/jaganathanb/raw-bill-processor/compare/v3.5.0...v3.6.0
