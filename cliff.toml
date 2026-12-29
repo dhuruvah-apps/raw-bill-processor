@@ -1,5 +1,8 @@
-# git-cliff configuration: builds CHANGELOG.md from conventional commits (Keep a Changelog layout).
-# Regenerate with: poetry run bump-version patch|minor|major  (or: poetry run git-cliff -o CHANGELOG.md)
+# git-cliff configuration: writes a release's entries from conventional commits (Keep a Changelog layout).
+# Add a release with: poetry run bump-version patch|minor|major. That runs git-cliff for the commits since the
+# previous release only, and puts the new section and the compare links into CHANGELOG.md (see
+# devtools/bump_version.py). Running git-cliff over the whole history would file every release that was never
+# tagged under the newest one.
 
 [changelog]
 header = """# Changelog
@@ -23,19 +26,6 @@ body = """
     {% endfor %}
 {% endfor %}\n
 """
-footer = """
-{% for release in releases -%}
-    {% if release.version -%}
-        {% if release.previous.version -%}
-[{{ release.version | trim_start_matches(pat="v") }}]: https://github.com/jaganathanb/raw-bill-processor/compare/{{ release.previous.version }}...{{ release.version }}
-        {% else -%}
-[{{ release.version | trim_start_matches(pat="v") }}]: https://github.com/jaganathanb/raw-bill-processor/releases/tag/{{ release.version }}
-        {% endif -%}
-    {% else -%}
-[Unreleased]: https://github.com/jaganathanb/raw-bill-processor/compare/{{ release.previous.version }}...HEAD
-    {% endif -%}
-{% endfor %}
-"""
 trim = true
 
 [git]
@@ -55,6 +45,7 @@ tag_pattern = "v[0-9]*"
 sort_commits = "newest"
 commit_parsers = [
   { message = "^chore\\(release\\)", skip = true },
+  { message = '(?i)^\w+!?: (\*\*[^*]+:\*\* )?bump version to ', skip = true },
   { message = "^feat", group = "Added" },
   { message = "^fix", group = "Fixed" },
   { message = "^perf", group = "Changed" },

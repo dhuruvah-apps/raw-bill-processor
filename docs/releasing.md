@@ -20,7 +20,11 @@ installer, EXE properties and file names follow it.
     ```
 
     This updates `pyproject.toml`, `src\gst_auto\__init__.py` and `packaging\version_info.txt` (including
-    the copyright year) and regenerates `CHANGELOG.md` with git-cliff. Commits without a prefix are not in the
+    the copyright year) and adds the new release to `CHANGELOG.md`. Only the new section is written, from the
+    commits since the previous release (its tag, or its `bump version to X.Y.Z` commit when it was never
+    tagged); earlier sections, with their dates, are never rewritten, and the `bump version` commits themselves
+    are left out. If you run `bump-version` again before committing, the new release replaces the one you did not
+    commit. Commits without a prefix are not in the
     changelog; if the new release ends up with no entries, the command warns. Write them in
     `packaging\release-notes\X.Y.Z.md` and run `poetry run bump-version changelog` to merge them in without
     bumping again.

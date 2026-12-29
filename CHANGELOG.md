@@ -5,31 +5,40 @@ by [git-cliff](https://git-cliff.org); do not edit it by hand.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
-## [3.2.0] - 2026-12-28
+## [3.3.0] - 2026-12-29
 
 ### Added
 
-- Bump version to 3.1.0 and update changelog
-- Add GSTR-1 preparation and filing tracker functionality
+- Add theme selection and apply theme functionality
+
+## [3.2.0] - 2026-12-29
 
 ### Changed
 
 - GSTR-1 payload generation and validation
 
+## [3.1.0] - 2026-12-28
+
+### Added
+
+- Add GSTR-1 preparation and filing tracker functionality
+
 ## [3.0.0] - 2026-12-28
 
 ### Added
 
-- Bump version to 3.0.0 and update changelog
 - Add Practice Overview functionality and translations
-- Bump version to 2.1.1 and update changelog
+
+## [2.1.1] - 2026-12-28
+
+### Added
+
 - Implement force IPv4 resolution for improved network reliability on mobile hotspots
 
 ## [2.1.0] - 2026-12-28
 
 ### Added
 
-- Bump version to 2.1.0 and update changelog
 - Add score extraction tool for bill accuracy measurement
 - Integrate hand-written release notes into changelog generation
 
@@ -151,8 +160,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - **tally-export:** Implement Tally Prime XML export functionality
 - **tally-xml:** Build Tally XML structure for vouchers
 
-[3.2.0]: https://github.com/jaganathanb/raw-bill-processor/compare/v3.0.0...v3.2.0
-[3.0.0]: https://github.com/jaganathanb/raw-bill-processor/compare/v2.1.0...v3.0.0
+[3.3.0]: https://github.com/jaganathanb/raw-bill-processor/compare/v3.2.0...v3.3.0
+[3.2.0]: https://github.com/jaganathanb/raw-bill-processor/compare/v3.1.0...v3.2.0
+[3.1.0]: https://github.com/jaganathanb/raw-bill-processor/compare/v3.0.0...v3.1.0
+[3.0.0]: https://github.com/jaganathanb/raw-bill-processor/compare/v2.1.1...v3.0.0
+[2.1.1]: https://github.com/jaganathanb/raw-bill-processor/compare/v2.1.0...v2.1.1
 [2.1.0]: https://github.com/jaganathanb/raw-bill-processor/compare/v2.0.0...v2.1.0
 [2.0.0]: https://github.com/jaganathanb/raw-bill-processor/compare/v1.3.2...v2.0.0
 [1.3.2]: https://github.com/jaganathanb/raw-bill-processor/compare/v1.3.1...v1.3.2
@@ -164,4 +176,3 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 [0.4.0]: https://github.com/jaganathanb/raw-bill-processor/compare/v0.3.2...v0.4.0
 [0.3.2]: https://github.com/jaganathanb/raw-bill-processor/compare/v0.1.0...v0.3.2
 [0.1.0]: https://github.com/jaganathanb/raw-bill-processor/releases/tag/v0.1.0
-
