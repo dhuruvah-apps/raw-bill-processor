@@ -19,7 +19,8 @@ from PySide6.QtWidgets import (
 from gst_auto.notify import send_reminders
 from gst_auto.pipeline import intake_status
 from gst_auto.ui.desktop import open_path
-from gst_auto.ui.hygiene_dialog import ATTENTION, reports_folder
+from gst_auto.ui.hygiene_dialog import reports_folder
+from gst_auto.ui.tones import ATTENTION, shade
 from gst_auto.ui.translations import text
 
 if TYPE_CHECKING:
@@ -70,7 +71,7 @@ class UploadStatusDialog(QDialog):
             for column, value in enumerate(cells):
                 item = QTableWidgetItem(value)
                 if client.status in NEEDS_ATTENTION:
-                    item.setBackground(QColor(ATTENTION))
+                    shade(item, ATTENTION)
                 self.table.setItem(row, column, item)
         self.table.resizeColumnsToContents()
         layout.addWidget(self.table, 1)

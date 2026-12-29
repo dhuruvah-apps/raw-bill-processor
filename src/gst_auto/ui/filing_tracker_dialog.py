@@ -33,7 +33,7 @@ from PySide6.QtWidgets import (
 from gst_auto.models import ClientChoice, FilingRow, NewNotice, NoticeRow, TrackerSnapshot
 from gst_auto.pipeline import filing_tracker_and_audit as tracker
 from gst_auto.ui.desktop import open_path
-from gst_auto.ui.hygiene_dialog import ATTENTION
+from gst_auto.ui.tones import ATTENTION, OVERDUE_COLOR, shade
 from gst_auto.ui.translations import text
 
 if TYPE_CHECKING:
@@ -50,7 +50,6 @@ FILING_STATUS_KEYS = {
     "READY_CLIENT_APPROVED": "ft_st_ready",
     "READY_SNAPSHOT_FROZEN": "ft_st_ready",
 }
-OVERDUE_COLOR = "#fde7e9"
 URGENT_DAYS = 7
 DATE_FORMAT = "yyyy-MM-dd"
 
@@ -280,7 +279,7 @@ class FilingTrackerDialog(QDialog):
             for column, value in enumerate(cells):
                 item = QTableWidgetItem(value)
                 if color:
-                    item.setBackground(QColor(color))
+                    shade(item, color)
                 table.setItem(row, column, item)
         table.resizeColumnsToContents()
 

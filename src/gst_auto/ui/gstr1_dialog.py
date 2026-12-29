@@ -26,8 +26,7 @@ from PySide6.QtWidgets import (
 
 from gst_auto.pipeline import gstr1_builder
 from gst_auto.ui.desktop import open_path
-from gst_auto.ui.filing_tracker_dialog import OVERDUE_COLOR
-from gst_auto.ui.hygiene_dialog import ATTENTION
+from gst_auto.ui.tones import ATTENTION, OVERDUE_COLOR, notice_style, shade
 from gst_auto.ui.translations import text
 
 if TYPE_CHECKING:
@@ -113,7 +112,7 @@ class Gstr1Dialog(QDialog):
         layout = QVBoxLayout(self)
         self.notice = QLabel(text("g1_notice", language))
         self.notice.setWordWrap(True)
-        self.notice.setStyleSheet(f"background: {ATTENTION}; padding: 6px;")
+        self.notice.setStyleSheet(notice_style())
         layout.addWidget(self.notice)
         self.summary = QLabel()
         self.summary.setWordWrap(True)
@@ -161,7 +160,7 @@ class Gstr1Dialog(QDialog):
             for column, value in enumerate(row_cells(client, language)):
                 item = QTableWidgetItem(value)
                 if column == STATUS_COLUMN and client.status in STATUS_COLORS:
-                    item.setBackground(QColor(STATUS_COLORS[client.status]))
+                    shade(item, STATUS_COLORS[client.status])
                 if column == len(COLUMNS) - 1:
                     item.setToolTip(value)
                 self.table.setItem(row, column, item)

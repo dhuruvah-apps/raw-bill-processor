@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
 
 from gst_auto.pipeline import bill_amounts
 from gst_auto.pipeline.bill_checks import NOTE_SEPARATOR
+from gst_auto.ui.tones import notice_style
 from gst_auto.ui.translations import text
 
 if TYPE_CHECKING:
@@ -98,7 +99,7 @@ class BillEditDialog(QDialog):
         if shown_notes:
             heading = QLabel(text("held_reasons" if held else "review_notes", language) + ":\n" + "\n".join(shown_notes))
             heading.setWordWrap(True)
-            heading.setStyleSheet("background: #fff4ce; border: 1px solid #e0b000; padding: 6px;")
+            heading.setStyleSheet(notice_style())
             layout.addWidget(heading)
 
         self.inputs: dict[str, QLineEdit] = {}

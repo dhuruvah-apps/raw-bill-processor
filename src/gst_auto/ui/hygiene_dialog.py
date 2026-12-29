@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
 from gst_auto.core import report_paths
 from gst_auto.pipeline import hygiene
 from gst_auto.ui.desktop import open_path
+from gst_auto.ui.tones import ATTENTION, shade
 from gst_auto.ui.translations import text
 
 if TYPE_CHECKING:
@@ -34,7 +35,6 @@ STATUS_KEYS = {
     hygiene.EMPTY_FILE: "hy_status_no_data",
     hygiene.NONE_APPROVED: "hy_status_none_approved",
 }
-ATTENTION = "#fff4ce"
 
 
 def reports_folder(period: str) -> Path:
@@ -69,7 +69,7 @@ class HygieneDialog(QDialog):
             for column, value in enumerate(cells):
                 item = QTableWidgetItem(value)
                 if client.flagged and column in (3, 5):
-                    item.setBackground(QColor(ATTENTION))
+                    shade(item, ATTENTION)
                 self.table.setItem(row, column, item)
         self.table.resizeColumnsToContents()
         layout.addWidget(self.table, 1)

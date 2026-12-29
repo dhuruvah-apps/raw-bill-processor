@@ -76,6 +76,8 @@ from gst_auto.ui.master_data_actions import generate_template, import_master_dat
 from gst_auto.ui.master_data_manager import ManageDialog
 from gst_auto.ui.practice_overview_dialog import PracticeOverviewDialog
 from gst_auto.ui.settings_dialog import SettingsDialog
+from gst_auto.ui.theme import apply_theme, configured_theme
+from gst_auto.ui.tones import ATTENTION, TONES, button_style, shade
 from gst_auto.ui.translations import data_text, text
 from gst_auto.ui.upload_status_dialog import UploadStatusDialog
 from gst_auto.ui.workers import Worker
@@ -164,8 +166,8 @@ class MainWindow(QMainWindow):
 
         self.setup_banner = QFrame()
         self.setup_banner.setStyleSheet(
-            "QFrame { background: #fff4ce; border: 1px solid #e0b000; border-radius: 4px; }"
-            " QLabel { border: none; color: #5c4400; }"
+            "QFrame { background: " + TONES[ATTENTION].background + "; border: 1px solid " + TONES[ATTENTION].border
+            + "; border-radius: 4px; } QLabel { border: none; color: " + TONES[ATTENTION].text + "; }"
         )
         banner_layout = QHBoxLayout(self.setup_banner)
         self.setup_banner_label = QLabel()
@@ -334,7 +336,7 @@ class MainWindow(QMainWindow):
         """Show how many held bills and failed files wait for the period, so they are never overlooked."""
         count = self._open_exception_count()
         self.exceptions_button.setText(text("exceptions_button", self.language, count=count))
-        self.exceptions_button.setStyleSheet("background: #fff4ce;" if count else "")
+        self.exceptions_button.setStyleSheet(button_style() if count else "")
 
     def _open_exceptions(self) -> None:
         self._open_exceptions_for("")
@@ -565,6 +567,7 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, text("settings_error", self.language), str(exc))
             return
         self.missing_settings = missing_required_secrets()
+        apply_theme(configured_theme())
         index = self.language_combo.findData(values["GST_AUTO_LANGUAGE"])
         if index >= 0 and index != self.language_combo.currentIndex():
             self.language_combo.setCurrentIndex(index)  # triggers _apply_language
@@ -727,7 +730,7 @@ class MainWindow(QMainWindow):
                 item = QTableWidgetItem(data_text(field, row_data.get(field, ""), self.language))
                 item.setData(Qt.ItemDataRole.UserRole, row_data)
                 if row_data.get("review_notes"):
-                    item.setBackground(QColor("#fff4ce"))
+                    shade(item, ATTENTION)
                     item.setToolTip(row_data["review_notes"].replace(NOTE_SEPARATOR, "\n"))
                 self.table.setItem(row_index, column, item)
         self.table.resizeColumnsToContents()

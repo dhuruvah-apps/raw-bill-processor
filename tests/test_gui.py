@@ -45,13 +45,14 @@ from gst_auto.pipeline import (
 from gst_auto.ui import exceptions_dialog, formatting, main_window, translations
 from gst_auto.ui.bill_edit_dialog import BillEditDialog
 from gst_auto.ui.exceptions_dialog import ExceptionsDialog
-from gst_auto.ui.filing_tracker_dialog import OVERDUE_COLOR, ArnDialog, FilingTrackerDialog, NoticeDialog
+from gst_auto.ui.filing_tracker_dialog import ArnDialog, FilingTrackerDialog, NoticeDialog
 from gst_auto.ui.gmail_fetch_dialog import GmailFetchResultDialog
 from gst_auto.ui.gstr1_dialog import Gstr1Dialog, next_step_text
-from gst_auto.ui.hygiene_dialog import ATTENTION, HygieneDialog
+from gst_auto.ui.hygiene_dialog import HygieneDialog
 from gst_auto.ui.main_window import MainWindow
 from gst_auto.ui.master_data_manager import ManageDialog, RecordDialog
 from gst_auto.ui.practice_overview_dialog import PracticeOverviewDialog, headers
+from gst_auto.ui.tones import ATTENTION, OVERDUE_COLOR, TONES, button_style, notice_style
 from gst_auto.ui.upload_status_dialog import UploadStatusDialog
 from tests.sample_clients import DEMO_CLIENT, SECOND_CLIENT, held_row, write_held
 
@@ -132,6 +133,7 @@ def test_bills_with_review_notes_are_highlighted_and_explained(monkeypatch: pyte
     assert flagged_item is not None
     assert clean_item is not None
     assert flagged_item.background().color().name() == "#fff4ce"
+    assert flagged_item.foreground().color().name() == TONES[ATTENTION].text  # readable on a dark theme too
     assert flagged_item.toolTip() == "[DATE] late bill\n[TOTALS] items differ"
     assert clean_item.toolTip() == ""
     window.table.selectRow(0)
@@ -1347,6 +1349,22 @@ def test_only_the_status_cell_is_shaded_and_the_screen_follows_the_language(tmp_
     assert shade(1, 1) == QColor(ATTENTION).name()  # changed
     assert shade(3, 1) is None and shade(5, 1) is None  # ready and frozen are not shaded
     assert [shade(0, c) for c in (0, 2, 3, 9)] == [None] * 4
+    assert app is not None
+
+
+def test_a_warning_always_sets_its_own_text_colour_so_it_is_readable_on_a_dark_theme(tmp_path: Path) -> None:
+    app = QApplication.instance() or QApplication([])
+    backend = _G1Backend(_g1_overview(tmp_path))
+
+    dialog = Gstr1Dialog(backend.overview, "en", backend.refresh, backend.prepare)
+
+    assert dialog.notice.styleSheet() == notice_style()
+    for background, tone in TONES.items():
+        assert tone.background == background
+        assert f"color: {tone.text}" in notice_style(background) and f"color: {tone.text}" in button_style(background)
+        assert QColor(tone.text).lightness() < 120 < QColor(tone.background).lightness()  # dark text on a pale ground
+    blocked = dialog.table.item(0, 1)
+    assert blocked is not None and blocked.foreground().color().name() == TONES[OVERDUE_COLOR].text
     assert app is not None
 
 

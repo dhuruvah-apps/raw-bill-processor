@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from gst_auto.ui.theme import THEME_VARIABLE, THEMES, configured_theme
 from gst_auto.ui.translations import text
 
 SETTINGS_FIELDS = [
@@ -45,6 +46,11 @@ class SettingsDialog(QDialog):
         self.language_combo.addItem("தமிழ்", "ta")
         self.language_combo.setCurrentIndex(0 if language == "en" else 1)
         form.addRow(text("language", language), self.language_combo)
+        self.theme_combo = QComboBox()
+        for theme in THEMES:
+            self.theme_combo.addItem(text(f"theme_{theme}", language), theme)
+        self.theme_combo.setCurrentIndex(self.theme_combo.findData(configured_theme()))
+        form.addRow(text("theme", language), self.theme_combo)
         layout.addLayout(form)
         layout.addWidget(QLabel(text("settings_hint", language)))
 
@@ -60,4 +66,5 @@ class SettingsDialog(QDialog):
     def values(self) -> dict[str, str]:
         values = {key: field.text().strip() for key, field in self.inputs.items()}
         values["GST_AUTO_LANGUAGE"] = str(self.language_combo.currentData())
+        values[THEME_VARIABLE] = str(self.theme_combo.currentData())
         return values

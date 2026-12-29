@@ -11,6 +11,7 @@ from gst_auto.core.log_config import setup_logging
 from gst_auto.core.network import force_ipv4
 from gst_auto.core.secrets import load_secrets_if_available
 from gst_auto.ui.main_window import MainWindow
+from gst_auto.ui.theme import apply_theme, configured_theme
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -29,6 +30,7 @@ def main(argv: list[str] | None = None) -> int:
     app.setOrganizationName("Dhuruvah Apps")
     app.setApplicationName("Raw Bill Processing")
     app.setStyle("Fusion")
+    apply_theme(configured_theme())
     window = MainWindow()
     window.show()
     return app.exec()

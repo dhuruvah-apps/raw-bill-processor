@@ -11,6 +11,7 @@ file in the workspace and take effect immediately.
 | Partner Alert Emails | No | Extra recipients for alerts |
 | Practice Name | No | The firm name signed on reminder emails (a placeholder is used until it is set) |
 | Language | No | English (`en`) or Tamil (`ta`) |
+| Theme | No | **Follow system** (the default), **Light** or **Dark** (`GST_AUTO_THEME` = `system`, `light` or `dark`). It changes every open window as soon as you save |
 
 Until both required values are present the app shows a banner and keeps **Process**, **Retry**, **Refresh**,
 **Export**, **Approve** and **Reject** disabled. Master data and settings stay available. The email features in

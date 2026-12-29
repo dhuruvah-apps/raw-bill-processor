@@ -22,8 +22,8 @@ from PySide6.QtWidgets import (
 
 from gst_auto.pipeline import practice_overview
 from gst_auto.ui.desktop import open_path
-from gst_auto.ui.filing_tracker_dialog import FILING_STATUS_KEYS, OVERDUE_COLOR
-from gst_auto.ui.hygiene_dialog import ATTENTION
+from gst_auto.ui.filing_tracker_dialog import FILING_STATUS_KEYS
+from gst_auto.ui.tones import ATTENTION, OVERDUE_COLOR, shade
 from gst_auto.ui.translations import text
 from gst_auto.ui.upload_status_dialog import STATUS_KEYS
 
@@ -127,7 +127,7 @@ class PracticeOverviewDialog(QDialog):
             for column, value in enumerate(row_cells(client, language)):
                 item = QTableWidgetItem(value)
                 if column == PRIORITY_COLUMN and client.priority in PRIORITY_COLORS:
-                    item.setBackground(QColor(PRIORITY_COLORS[client.priority]))
+                    shade(item, PRIORITY_COLORS[client.priority])
                 self.table.setItem(row, column, item)
         self.table.resizeColumnsToContents()
         if overview.clients:
