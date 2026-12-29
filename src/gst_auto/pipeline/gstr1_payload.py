@@ -232,6 +232,7 @@ class Gstr1Totals(TypedDict):
     net_cgst: float
     net_sgst: float
     net_cess: float
+    iff_excluded: int  # invoices and notes left out of Tables 4 and 9B because the IFF already furnished them
 
 
 def _money(value: float) -> float:
@@ -588,14 +589,17 @@ def note_routes(docs: list[Gstr1Doc], originals: Callable[[], Mapping[str, bool]
 def build_gstr1_payload(
     client_gstin: str, period: str, df: pd.DataFrame, nil_source: str = "", *, gaps_cancelled: bool = False,
     originals: Callable[[], Mapping[str, bool]] | None = None, rules: HsnRules = NO_HSN_RULES,
+    furnished: frozenset[tuple[str, str]] = frozenset(),
 ) -> tuple[Gstr1Payload, Gstr1Totals]:
     """The GSTR-1 JSON and its totals for the sales in `df`. With `gaps_cancelled`, the numbers missing from a
     document series are reported as cancelled (the operator has confirmed that). `originals` gives, only when a
     note needs it, the earlier invoices of the client and whether each was a B2CL invoice (see note_against_b2cl).
     `rules` are the HSN rules of ``read_documents``; a sale without an HSN is left out of Table 12 but kept in the
-    totals."""
+    totals. `furnished` are the ``(buyer's GSTIN, number)`` of invoices and notes already furnished through the IFF:
+    they stay in Tables 12 and 13 and in the totals but are not reported again in Tables 4 and 9B."""
     docs = read_documents(df, client_gstin, period, rules=rules)
     against_b2cl = note_routes(docs, originals)
+    excluded = 0
 
     b2b: defaultdict[str, list[B2BInvoice]] = defaultdict(list)
     b2cl: defaultdict[str, list[B2CLInvoice]] = defaultdict(list)
@@ -621,6 +625,9 @@ def build_gstr1_payload(
                 bucket[index] += sign * value
         note = doc.vtype != "INV"
         note_type = "C" if doc.vtype == "CRN" else "D"
+        if doc.cp_gstin and (doc.cp_gstin, invoice_key(doc.number)) in furnished:
+            excluded += 1  # furnished through the IFF already: in Tables 12 and 13, not in Tables 4 and 9B again
+            continue
         if doc.cp_gstin and not note:
             b2b[doc.cp_gstin].append({
                 "inum": doc.number, "idt": doc.date, "val": doc.value, "pos": doc.pos, "rchrg": "N", "inv_typ": "R",
@@ -694,5 +701,6 @@ def build_gstr1_payload(
         "net_cgst": _money(net[2]),
         "net_sgst": _money(net[3]),
         "net_cess": _money(net[4]),
+        "iff_excluded": excluded,
     }
     return payload, totals

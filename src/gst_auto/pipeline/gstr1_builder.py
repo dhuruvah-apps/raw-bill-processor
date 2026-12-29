@@ -19,7 +19,7 @@ from gst_auto.core.hsn_rules import EIGHT_DIGIT_CSV, HSN_MASTER_JSON, SAC_MASTER
 from gst_auto.core.periods import financial_year
 from gst_auto.core.workspace import CLIENTS_DIR
 from gst_auto.models import Gstr1Client, Gstr1Overview
-from gst_auto.pipeline import bill_review, exception_review, hygiene, note_origin
+from gst_auto.pipeline import bill_review, exception_review, filing_tracker_and_audit, hygiene, iff_furnished, note_origin
 from gst_auto.pipeline.gstr1_payload import (
     SalesDataError,
     UnplacedNoteError,
@@ -44,7 +44,7 @@ FROZEN = "FROZEN"  # a snapshot is frozen and the sales have not changed since
 CHANGED = "CHANGED"  # the sales changed after the snapshot was frozen: freeze a new version
 BLOCKED = "BLOCKED"  # held bills, GST errors or bills that cannot be reported come first
 NO_SALES = "NO_SALES"  # no approved sales: only a nil return is possible, and only on the operator's say-so
-QUARTERLY = "QUARTERLY"  # a quarterly filer files one GSTR-1 for three months, which is not supported yet
+QUARTERLY = "QUARTERLY"  # a quarterly filer in the first two months of a quarter: the return is prepared in the last
 STATUS_ORDER = (BLOCKED, CHANGED, NO_SALES, READY, QUARTERLY, FROZEN)  # what needs the operator first
 
 SNAPSHOT_DIR = "04_GSTR1_Snapshot"
@@ -104,12 +104,6 @@ def _sales_frame(sales_csv: Path) -> pd.DataFrame:
         return pd.DataFrame(columns=EMPTY_SALES_COLUMNS)
 
 
-def _source_hash(sales_csv: Path, sales: pd.DataFrame) -> str:
-    """The fingerprint of the sales a snapshot is built from. "No sales" has one fingerprint, whether the file is
-    missing or holds only its header."""
-    return sha256_file(sales_csv) if not sales.empty else NO_SALES_HASH
-
-
 def _snapshots(snap_dir: Path) -> list[dict[str, Any]]:
     path = snap_dir / MANIFEST_FILE
     if not path.exists():
@@ -132,19 +126,58 @@ def _review_file(json_file: str) -> str:
     return json_file.replace("GSTR1_", "GSTR1_Review_", 1).removesuffix(".json") + ".xlsx" if json_file else ""
 
 
+def _month_dirs(code: str, gstin: str, period: str, frequency: str) -> list[tuple[str, Path]]:
+    """The months a client's GSTR-1 for `period` covers, each with its folder: the period itself, or for a quarterly
+    filer in a quarter-end month the quarter's three months."""
+    months = periods.quarter_months(period) if periods.is_quarterly(frequency) and periods.is_quarter_end(period) else [period]
+    root = BASE_DIR / f"{code}_{gstin}"
+    return [(month, root / financial_year(month) / month) for month in months]
+
+
+def _combined_sales(month_dirs: list[tuple[str, Path]]) -> pd.DataFrame:
+    """The approved sales of all the months together."""
+    frames = [_sales_frame(folder / "02_Processed" / SALES_FILE) for _, folder in month_dirs]
+    if len(frames) == 1:
+        return frames[0]
+    filled = [frame for frame in frames if not frame.empty]
+    return pd.concat(filled, ignore_index=True) if filled else pd.DataFrame(columns=EMPTY_SALES_COLUMNS)
+
+
+def _sources_hash(month_dirs: list[tuple[str, Path]], sales: pd.DataFrame) -> str:
+    """The fingerprint of what a snapshot is built from: the sales file of a month, or for a quarter the sales files of
+    its three months and the imported IFF files, so that importing an IFF file later shows the snapshot as changed."""
+    if sales.empty:
+        return NO_SALES_HASH
+    files = [folder / "02_Processed" / SALES_FILE for _, folder in month_dirs]
+    if len(files) == 1:
+        return sha256_file(files[0])
+    parts = [sha256_file(path) if not _sales_frame(path).empty else NO_SALES_HASH for path in files]
+    parts += [sha256_file(path) for path in iff_furnished.iff_files(month_dirs)]
+    return hashlib.sha256("|".join(parts).encode()).hexdigest()
+
+
 def _client_state(row: dict[str, str], period: str) -> Gstr1Client | None:
     code = row.get("client_code", "").strip().upper()
     gstin = row.get("gstin", "").strip().upper()
     if not code or not gstin:
         return None
     frequency = row.get("filing_frequency", "").strip() or "Monthly"
-    period_dir = BASE_DIR / f"{code}_{gstin}" / financial_year(period) / period
+    quarterly = periods.is_quarterly(frequency)
+    month_dirs = _month_dirs(code, gstin, period, frequency)
+    period_dir = month_dirs[-1][1]
     snap_dir = period_dir / SNAPSHOT_DIR
-    sales_csv = period_dir / "02_Processed" / SALES_FILE
+    name = row.get("legal_name", "").strip()
+    if quarterly and not periods.is_quarter_end(period):  # months 1 and 2: the return is prepared in the last month
+        return Gstr1Client(
+            code=code, name=name, gstin=gstin, frequency=frequency, status=QUARTERLY, problem="",
+            bills=len(_sales_frame(period_dir / "02_Processed" / SALES_FILE)), taxable=0.0, igst=0.0, cgst=0.0, sgst=0.0,
+            cess=0.0, held=0, flagged=0, waiting=0, nil_return=False, version=0, frozen_at="", folder=snap_dir,
+            json_file="", review_file="", turnover_band=turnover.stored_band(row.get("turnover_band", "")),
+        )
     snapshots = _snapshots(snap_dir)
     latest = snapshots[-1] if snapshots else None
 
-    sales = _sales_frame(sales_csv)
+    sales = _combined_sales(month_dirs)
     problem = ""
     totals: Gstr1Totals | None = None
     gaps: tuple[SeriesRange, ...] = ()
@@ -152,14 +185,22 @@ def _client_state(row: dict[str, str], period: str) -> Gstr1Client | None:
     unplaced: tuple[tuple[str, str], ...] = ()
     band = turnover.stored_band(row.get("turnover_band", ""))
     rules = rules_for_band(band, EIGHT_DIGIT_CSV, HSN_MASTER_JSON, SAC_MASTER_JSON)
+    furnished: frozenset[tuple[str, str]] = frozenset()
+    iff_missing: tuple[str, ...] = ()
+    if quarterly:  # invoices already furnished through the IFF are not reported a second time
+        months = [month for month, _ in month_dirs]
+        recorded = filing_tracker_and_audit.iff_recorded_months(gstin, months)
+        imported = iff_furnished.imported_months(month_dirs)
+        iff_missing = tuple(month for month in recorded if month not in imported)
+        furnished = iff_furnished.furnished_documents(month_dirs)
     try:
         _, totals = build_gstr1_payload(
             gstin, period, sales, originals=lambda: note_origin.client_originals(period_dir.parents[1], gstin),
-            rules=rules,
+            rules=rules, furnished=furnished,
         )
         docs = read_documents(sales, gstin, period, rules=rules)
         gaps = tuple(series for series in series_ranges(docs) if series.missing)
-        earlier = earlier_dated(docs, period)
+        earlier = earlier_dated(docs, month_dirs[0][0])
     except UnplacedNoteError as exc:  # notes to unregistered buyers that the operator has to answer
         problem = str(exc)
         unplaced = tuple(exc.notes)
@@ -167,15 +208,13 @@ def _client_state(row: dict[str, str], period: str) -> Gstr1Client | None:
         problem = str(exc)
     except (ValueError, KeyError) as exc:  # a sales file that was edited by hand or is not the usual one
         problem = f"{type(exc).__name__}: {exc}"
-    held = exception_review.count_open_for(period_dir)
-    flagged = _csv_rows(period_dir / "03_Exceptions" / "hygiene_exceptions.csv")
+    held = sum(exception_review.count_open_for(folder) for _, folder in month_dirs)
+    flagged = sum(_csv_rows(folder / "03_Exceptions" / "hygiene_exceptions.csv") for _, folder in month_dirs)
 
     band_missing = not band and not sales.empty  # sales cannot be frozen until the HSN rule of the client is known
-    if periods.is_quarterly(frequency):
-        status = QUARTERLY
-    elif latest is not None and latest.get("source_csv_sha256") == _source_hash(sales_csv, sales):
+    if latest is not None and latest.get("source_csv_sha256") == _sources_hash(month_dirs, sales):
         status = FROZEN
-    elif held or flagged or problem or band_missing:
+    elif held or flagged or problem or band_missing or iff_missing:
         status = BLOCKED
     elif sales.empty:
         status = NO_SALES
@@ -184,15 +223,16 @@ def _client_state(row: dict[str, str], period: str) -> Gstr1Client | None:
 
     json_file = str(latest.get("gstr1_json_file", "")) if latest else ""
     return Gstr1Client(
-        code=code, name=row.get("legal_name", "").strip(), gstin=gstin, frequency=frequency, status=status,
+        code=code, name=name, gstin=gstin, frequency=frequency, status=status,
         problem=problem, bills=len(sales), taxable=totals["net_taxable"] if totals else 0.0,
         igst=totals["net_igst"] if totals else 0.0, cgst=totals["net_cgst"] if totals else 0.0,
         sgst=totals["net_sgst"] if totals else 0.0, cess=totals["net_cess"] if totals else 0.0,
-        held=held, flagged=flagged, waiting=bill_review.review_counts(period_dir).waiting,
+        held=held, flagged=flagged, waiting=sum(bill_review.review_counts(folder).waiting for _, folder in month_dirs),
         nil_return=bool(totals["nil_return"]) if totals else False, version=int(latest["version"]) if latest else 0,
         frozen_at=str(latest.get("frozen_at", "")) if latest else "", folder=snap_dir, json_file=json_file,
         review_file=_review_file(json_file), gaps=gaps, earlier_dated=earlier, unplaced_notes=unplaced,
-        turnover_band=band, band_missing=band_missing,
+        turnover_band=band, band_missing=band_missing, months=tuple(month for month, _ in month_dirs) if quarterly else (),
+        iff_missing=iff_missing, iff_excluded=totals["iff_excluded"] if totals else 0,
     )
 
 
@@ -209,16 +249,18 @@ def _freeze(state: Gstr1Client, period: str, operator: str, *, nil: bool, gaps_c
     """Write the JSON and the review workbook for the client and record them as the next snapshot version."""
     snap_dir = state.folder
     snap_dir.mkdir(parents=True, exist_ok=True)
-    sales_csv = snap_dir.parent / "02_Processed" / SALES_FILE
-    sales = pd.DataFrame(columns=EMPTY_SALES_COLUMNS) if nil else _sales_frame(sales_csv)
+    month_dirs = _month_dirs(state.code, state.gstin, period, state.frequency)
+    sales = pd.DataFrame(columns=EMPTY_SALES_COLUMNS) if nil else _combined_sales(month_dirs)
     nil_source = "NIL_CONFIRMED_BY_OPERATOR" if nil else ""
+    quarterly = periods.is_quarterly(state.frequency)
+    furnished = iff_furnished.furnished_documents(month_dirs) if quarterly and not nil else frozenset()
 
     snapshots = _snapshots(snap_dir)
     version = len(snapshots) + 1
     payload, totals = build_gstr1_payload(
         state.gstin, period, sales, nil_source=nil_source, gaps_cancelled=gaps_confirmed,
         originals=lambda: note_origin.client_originals(snap_dir.parents[2], state.gstin),
-        rules=rules_for_band(state.turnover_band, EIGHT_DIGIT_CSV, HSN_MASTER_JSON, SAC_MASTER_JSON),
+        rules=rules_for_band(state.turnover_band, EIGHT_DIGIT_CSV, HSN_MASTER_JSON, SAC_MASTER_JSON), furnished=furnished,
     )
     suffix = "_NIL" if totals["nil_return"] else ""
     stem = f"{state.gstin}_{period.replace('-', '')}{suffix}_v{version}"
@@ -230,11 +272,13 @@ def _freeze(state: Gstr1Client, period: str, operator: str, *, nil: bool, gaps_c
     snapshots.append({
         "version": version,
         "frozen_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-        "source_csv_sha256": _source_hash(sales_csv, sales),
+        "source_csv_sha256": _sources_hash(month_dirs, sales),
         "gstr1_json_file": json_file,
         "gstr1_json_sha256": sha256_file(json_path),
         "totals": totals,
         "operator": operator,
+        "months": [month for month, _ in month_dirs],
+        "iff_files": [path.name for path in iff_furnished.iff_files(month_dirs)] if quarterly and not nil else [],
         "confirmed_standard_supplies_only": True,  # the operator confirmed there are no supplies this tool cannot handle
         "missing_numbers_confirmed_cancelled": [
             {"doc_num": gap.doc_num, "series": gap.series, "first": gap.first, "last": gap.last, "missing": list(gap.missing)}
@@ -243,6 +287,14 @@ def _freeze(state: Gstr1Client, period: str, operator: str, *, nil: bool, gaps_c
     })
     manifest = {"client_gstin": state.gstin, "period": period, "snapshots": snapshots}
     (snap_dir / MANIFEST_FILE).write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+
+
+def _check_quarters(period: str) -> None:
+    """Quarterly filers are prepared in a quarter-end month from three months of sales: check the earlier two months
+    too, so that their approved bills are in the sales files."""
+    if periods.is_quarter_end(period) and any(periods.is_quarterly(row.get("filing_frequency", "")) for row in _read_master()):
+        for earlier in periods.quarter_months(period)[:-1]:
+            hygiene.run_hygiene_for_period(earlier, approved_only=True)
 
 
 def prepare_gstr1(
@@ -275,6 +327,7 @@ def prepare_gstr1(
             "reverse charge, advances or amendments. This tool cannot include them."
         )
     hygiene.run_hygiene_for_period(period, approved_only=True)  # makes the sales file from the approved bills only
+    _check_quarters(period)
     for state in gstr1_overview(period).clients:
         if state.code in freeze and state.status in {READY, CHANGED}:
             if not state.gaps or state.code in cancelled:
@@ -298,6 +351,29 @@ def answer_notes(period: str, client_code: str, answers: Mapping[tuple[str, str]
     for row in _read_master():
         gstin = row.get("gstin", "").strip().upper()
         if row.get("client_code", "").strip().upper() == code and gstin:
-            note_origin.record_answers(BASE_DIR / f"{code}_{gstin}" / financial_year(period) / period, answers)
+            frequency = row.get("filing_frequency", "").strip() or "Monthly"
+            for _, folder in _month_dirs(code, gstin, period, frequency):  # a note may be in any month of the quarter
+                note_origin.record_answers(folder, answers)
     hygiene.run_hygiene_for_period(period, approved_only=True)
+    _check_quarters(period)
     return gstr1_overview(period)
+
+
+def import_iff(period: str, client_code: str, source: Path) -> Gstr1Overview:
+    """Import the IFF file a quarterly client filed in month 1 or 2, so that its invoices and notes are left out of the
+    quarter's GSTR-1 (they were furnished already). Raises ValueError when the file does not fit the client or quarter."""
+    if not periods.is_period(period):
+        raise ValueError(f"'{period}' is not a period: use MM-YYYY, for example 11-2026.")
+    code = client_code.strip().upper()
+    for row in _read_master():
+        gstin = row.get("gstin", "").strip().upper()
+        if row.get("client_code", "").strip().upper() != code or not gstin:
+            continue
+        frequency = row.get("filing_frequency", "").strip() or "Monthly"
+        if not periods.is_quarterly(frequency):
+            raise ValueError(f"{code} is not a quarterly filer, so it has no IFF.")
+        if not periods.is_quarter_end(period):
+            raise ValueError("Import the IFF file while preparing the last month of the quarter (March, June, September or December).")
+        iff_furnished.import_iff(source, gstin, _month_dirs(code, gstin, period, frequency))
+        return gstr1_overview(period)
+    raise ValueError(f"Client {code} was not found in the master data.")

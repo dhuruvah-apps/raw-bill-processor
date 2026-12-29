@@ -220,6 +220,9 @@ class Gstr1Client:
     unplaced_notes: tuple[tuple[str, str], ...] = ()  # ``(type, number)`` of notes that need an answer (Table 9B)
     turnover_band: str = ""  # from master data; sets the fewest HSN digits. Blank: not set
     band_missing: bool = False  # the client has sales but no turnover band, so they cannot be frozen yet
+    months: tuple[str, ...] = ()  # the periods this return covers: three for a quarterly filer in a quarter-end month
+    iff_missing: tuple[str, ...] = ()  # months whose IFF is recorded as filed but whose IFF file is not imported
+    iff_excluded: int = 0  # invoices and notes left out of Tables 4 to 9 because they were furnished through the IFF
 
     @property
     def tax(self) -> float:

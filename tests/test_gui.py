@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from datetime import date, timedelta
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pandas as pd
@@ -59,7 +60,6 @@ from tests.sample_clients import DEMO_CLIENT, SECOND_CLIENT, held_row, write_hel
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
     from email.message import EmailMessage
-    from pathlib import Path
 
     from tests.sample_clients import Workspace
 
@@ -1395,7 +1395,7 @@ def test_the_gstr1_screen_shows_each_clients_state_and_what_to_do(tmp_path: Path
         "No approved sales", "Ask the client for the sales, or create a nil return if there were none"]
     assert [_cell(dialog.table, 3, c) for c in (1, 9)] == ["Ready to freeze", "Freeze it"]
     assert [_cell(dialog.table, 4, c) for c in (1, 9)] == [
-        "Quarterly filer", "A quarterly return covers three months: prepare it another way"]
+        "Quarterly filer", "Quarterly filer: the return is prepared in the last month of the quarter, from all three months"]
     assert [_cell(dialog.table, 5, c) for c in (1, 2)] == ["Frozen", "v2 (2026-12-28 10:30) - nil"]
     assert dialog.summary.text() == "1 ready to freeze, 1 frozen, 1 changed since frozen, 1 blocked, 1 without approved sales."
     assert "offline tool" in dialog.notice.text() and "not included" in dialog.notice.text()
@@ -1689,12 +1689,14 @@ def test_the_gstr1_menu_item_works_without_api_keys_and_passes_the_operators_cho
     class FakeDialog:
         def __init__(self, shown: Gstr1Overview, language: str, refresh: Callable[[], Gstr1Overview],
                      prepare: Callable[[list[str], list[str], list[str]], Gstr1Overview], _parent: object, *,
-                     answer: Callable[[str, dict[tuple[str, str], str]], Gstr1Overview]) -> None:
+                     answer: Callable[[str, dict[tuple[str, str], str]], Gstr1Overview],
+                     import_iff: Callable[[str, Path], Gstr1Overview]) -> None:
             assert shown is overview and language == "ta"
             refresh()
             prepare(["C4"], [], ["C4"])
             prepare([], ["C3"], [])
             answer("C2", {("CRN", "CN-1"): "Y"})
+            import_iff("C5", Path("iff.json"))
 
         def exec(self) -> int:
             return 0
@@ -1711,6 +1713,13 @@ def test_the_gstr1_menu_item_works_without_api_keys_and_passes_the_operators_cho
 
     monkeypatch.setattr(gstr1_builder, "prepare_gstr1", backend)
     monkeypatch.setattr(gstr1_builder, "answer_notes", answer_notes)
+    imported: list[tuple[str, str, Path]] = []
+
+    def import_iff(period: str, code: str, source: Path) -> Gstr1Overview:
+        imported.append((period, code, source))
+        return overview
+
+    monkeypatch.setattr(gstr1_builder, "import_iff", import_iff)
     monkeypatch.setattr("gst_auto.ui.main_window.Gstr1Dialog", FakeDialog)
     monkeypatch.setattr(window, "_operator", lambda: "Asha")
     monkeypatch.setattr(window, "_run_worker", run_now)
@@ -1726,5 +1735,6 @@ def test_the_gstr1_menu_item_works_without_api_keys_and_passes_the_operators_cho
         (period, [], ["C3"], [], "Asha", True),
     ]
     assert answered == [(period, "C2", {("CRN", "CN-1"): "Y"})]
+    assert imported == [(period, "C5", Path("iff.json"))]
     window.close()
     assert app is not None

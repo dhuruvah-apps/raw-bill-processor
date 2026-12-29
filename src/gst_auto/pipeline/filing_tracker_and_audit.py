@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 import sys
+from collections.abc import Sequence
 from datetime import date, datetime, timedelta
 from email.message import EmailMessage
 from pathlib import Path
@@ -86,6 +87,25 @@ def sha256_file(path: Path) -> str:
 
 def next_month_year(month: int, year: int) -> tuple[int, int]:
     return (1, year + 1) if month == 12 else (month + 1, year)
+
+def iff_recorded_months(gstin: str, months: Sequence[str]) -> list[str]:
+    """The months, among `months`, whose IFF has an acknowledgement recorded in the filing register. Only reads."""
+    wanted, found = set(months), set()
+    for fy in {financial_year(month) for month in months}:
+        path = report_paths.annual_report(fy, f"filing_register_{fy}.csv")
+        if not path.exists():
+            continue
+        with open(path, encoding="utf-8-sig") as handle:
+            for row in csv.DictReader(handle):
+                if (
+                    row.get("gstin", "").strip().upper() == gstin.strip().upper()
+                    and row.get("return_type", "").strip().upper() == "IFF"
+                    and row.get("period", "").strip() in wanted
+                    and row.get("arn", "").strip()
+                ):
+                    found.add(row["period"].strip())
+    return sorted(found)
+
 
 def get_statutory_due_date(period: str, return_type: str, freq: str, gstin: str) -> date:
     m_str, y_str = period.split("-")

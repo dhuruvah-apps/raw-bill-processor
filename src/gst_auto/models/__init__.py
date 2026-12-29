@@ -40,7 +40,7 @@ from gst_auto.models.compliance import (
     TrackerSnapshot,
     UploadStatusReport,
 )
-from gst_auto.models.gstr1 import Gstr1Doc, Gstr1Line, HsnRules, SeriesRange
+from gst_auto.models.gstr1 import Gstr1Doc, Gstr1Line, HsnRules, IffFile, SeriesRange
 from gst_auto.models.mail import FetchResult, ReminderResult, ReminderTarget, UnmatchedEmail
 from gst_auto.models.master import Dataset, ImportResult
 from gst_auto.models.scoring import BillScore, ExpectedBill, FieldResult, ScoreReport
@@ -65,6 +65,7 @@ __all__ = [
     "HeldBill",
     "HsnRules",
     "HygieneReport",
+    "IffFile",
     "ImportResult",
     "LineItem",
     "MoveResult",

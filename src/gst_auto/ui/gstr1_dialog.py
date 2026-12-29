@@ -6,6 +6,7 @@ period has none of the supplies this tool cannot include.
 """
 from __future__ import annotations
 
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from PySide6.QtCore import Qt
@@ -14,6 +15,7 @@ from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
     QDialog,
+    QFileDialog,
     QHBoxLayout,
     QLabel,
     QMessageBox,
@@ -74,6 +76,8 @@ def next_step_text(client: Gstr1Client, language: str) -> str:
         reasons.append(text("g1_block_file", language, reason=client.problem))
     if client.band_missing:
         reasons.append(text("g1_block_band", language))
+    if client.iff_missing:
+        reasons.append(text("g1_block_iff", language, months=", ".join(client.iff_missing)))
     return "; ".join(reasons)
 
 
@@ -107,6 +111,7 @@ class Gstr1Dialog(QDialog):
         parent: QWidget | None = None,
         *,
         answer: Callable[[str, dict[tuple[str, str], str]], Gstr1Overview] | None = None,
+        import_iff: Callable[[str, Path], Gstr1Overview] | None = None,
     ) -> None:
         super().__init__(parent)
         self.overview = overview
@@ -114,6 +119,7 @@ class Gstr1Dialog(QDialog):
         self._refresh_overview = refresh
         self._prepare = prepare
         self._answer = answer
+        self._import_iff_file = import_iff
         self.setWindowTitle(text("g1_title", language, period=overview.period, fy=overview.fy))
         self.resize(1280, 560)
 
@@ -142,13 +148,14 @@ class Gstr1Dialog(QDialog):
         self.freeze_ready_button = self._button("g1_freeze_ready", self._freeze_ready)
         self.nil_button = self._button("g1_nil_button", self._create_nil)
         self.notes_button = self._button("g1_answer_notes", self._answer_notes)
+        self.iff_button = self._button("g1_import_iff", self._import_iff)
         self.review_button = self._button("g1_open_review", self._open_review)
         self.folder_button = self._button("g1_open_folder", self._open_folder)
         self.refresh_button = self._button("g1_refresh", self._refresh)
         close = self._button("close", self.accept)
         for button in (
-            self.freeze_button, self.freeze_ready_button, self.nil_button, self.notes_button, self.review_button,
-            self.folder_button, self.refresh_button,
+            self.freeze_button, self.freeze_ready_button, self.nil_button, self.notes_button, self.iff_button,
+            self.review_button, self.folder_button, self.refresh_button,
         ):
             buttons.addWidget(button)
         buttons.addStretch()
@@ -184,6 +191,9 @@ class Gstr1Dialog(QDialog):
             self.summary.setText(text("us_none", language))
         self.freeze_ready_button.setEnabled(bool(overview.count(gstr1_builder.READY)))
         self.notes_button.setEnabled(any(client.unplaced_notes for client in overview.clients) and self._answer is not None)
+        self.iff_button.setEnabled(
+            any(client.months for client in overview.clients) and self._import_iff_file is not None
+        )  # only a quarterly filer in a quarter-end month has an IFF to import
         for button in (self.freeze_button, self.nil_button, self.review_button, self.folder_button):
             button.setEnabled(bool(overview.clients))
 
@@ -231,6 +241,7 @@ class Gstr1Dialog(QDialog):
         lines = "\n".join(
             text("g1_client_line", language, client=f"{c.code} - {c.name}", taxable=f"{c.taxable:,.2f}", waiting=c.waiting)
             + (f" {text('g1_earlier_note', language, count=c.earlier_dated)}" if c.earlier_dated else "")
+            + (f" {text('g1_iff_note', language, count=c.iff_excluded)}" if c.iff_excluded else "")
             for c in clients
         )
         box = QMessageBox(
@@ -315,6 +326,23 @@ class Gstr1Dialog(QDialog):
             answers[(voucher_type, number)] = "Y" if reply == QMessageBox.StandardButton.Yes else "N"
         answer = self._answer
         self._run(lambda: answer(client.code, answers))
+
+    def _import_iff(self) -> None:
+        """Take in the IFF file a quarterly client filed in month 1 or 2 of the quarter, so it is not reported twice."""
+        client = self._selected()
+        if client is None or self._import_iff_file is None:
+            return
+        if not client.months:
+            QMessageBox.information(self, self.windowTitle(), text("g1_no_iff", self.language))
+            return
+        name, _ = QFileDialog.getOpenFileName(
+            self, text("g1_iff_title", self.language), "", text("g1_iff_filter", self.language)
+        )
+        if not name:
+            return
+        import_file = self._import_iff_file
+        if self._run(lambda: import_file(client.code, Path(name))):
+            QMessageBox.information(self, self.windowTitle(), text("g1_iff_done", self.language, client=client.code))
 
     def _open_review(self) -> None:
         client = self._selected()

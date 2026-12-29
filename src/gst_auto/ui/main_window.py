@@ -495,10 +495,15 @@ class MainWindow(QMainWindow):
         def answer(code: str, answers: dict[tuple[str, str], str]) -> Gstr1Overview:
             return gstr1_builder.answer_notes(period, code, answers)
 
+        def import_iff(code: str, source: Path) -> Gstr1Overview:
+            return gstr1_builder.import_iff(period, code, source)
+
         def complete(overview: object) -> None:
             self._set_busy(False)
             self.status_bar.showMessage(text("ready", self.language))
-            Gstr1Dialog(cast("Gstr1Overview", overview), self.language, refresh, prepare, self, answer=answer).exec()
+            Gstr1Dialog(
+                cast("Gstr1Overview", overview), self.language, refresh, prepare, self, answer=answer, import_iff=import_iff,
+            ).exec()
 
         self._run_worker(text("g1_running", self.language), refresh, complete)
 

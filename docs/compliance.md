@@ -109,7 +109,7 @@ Each client is in one of these states:
 | **Changed since frozen** | Bills were approved, edited or withdrawn after freezing; freeze a new version |
 | **Blocked** | Held bills in Exceptions, approved bills with GST errors, or a sales file that cannot be read. The **What to do** column says which |
 | **No approved sales** | Nothing approved for the period: ask the client, or create a nil return |
-| **Quarterly filer** | A quarterly return covers three months, which this screen does not support yet |
+| **Quarterly filer** | A quarterly (QRMP) client, in the first two months of a quarter. Its return is prepared in the quarter's last month, from all three months (see below) |
 
 **Freezing** (**Freeze Selected...** or **Freeze All Ready...**) saves the files and a fingerprint of the bills they were
 built from, so a later change is noticed. Earlier versions are kept. **Freeze All Ready** leaves out clients that
@@ -170,6 +170,27 @@ debit notes added. Quantity and unit come from the bill's line items; services (
 unit NA and quantity 0, and where a goods line shows no quantity or no known unit, quantity 1 and unit OTH are filled
 in (the Executive Summary sheet of the review workbook counts how many lines were filled in).
 
+**Quarterly (QRMP) clients.** A client whose filing frequency is *Quarterly* files one GSTR-1 for the quarter. Open
+**Prepare GSTR-1** for the quarter's last month (March, June, September or December): the client's approved sales of
+all three months are checked and combined into one return for that month (the file's return period is the last month,
+for example `122026` for October to December), and the snapshot is saved in that month's folder. In the other two
+months the client shows as *Quarterly filer*. Held bills, GST errors and unanswered questions in any of the three
+months block the quarter.
+
+If the client furnished invoices through the **IFF** in month 1 or 2, those invoices and credit or debit notes must not
+be reported again. Select the client and choose **Import IFF File...**, then pick the JSON file that was filed on the
+portal (the file says which month it is for; it must be the client's own and for one of the quarter's first two
+months). A copy is kept in the client's `10_IFF_Furnished` folder for that month. Invoices and notes in the file are
+left out of the B2B and credit/debit note tables (4 and 9B), while **Table 12 (HSN) and Table 13 (documents issued)
+cover the whole quarter**, including them; the totals shown are for the whole quarter. The freeze confirmation says how
+many were left out.
+
+- If an acknowledgement is recorded for a month's IFF in the **Filing Tracker** but no IFF file is imported for that
+  month, the client is **Blocked** until it is imported, so nothing is reported twice.
+- Importing an IFF file after the return was frozen shows the client as *Changed since frozen*: freeze a new version.
+- This tool does not prepare an IFF. Invoices that were not furnished through the IFF are all reported in the
+  quarter's return.
+
 **Nil return.** For a client with no approved sales, **Create Nil Return...** freezes an empty GSTR-1 after a
 confirmation. A nil return tells the GST department that the client made no sales, so use it only when that is true; if
 the client has simply not sent the bills, ask for them instead. A client whose sales were all nil-rated or exempt did
@@ -184,7 +205,8 @@ frozen snapshot makes the Filing Tracker show GSTR-1 as **Ready to file** and th
     The file follows the structure of the GST offline utility's JSON (version GST3.2.5). A sample built by this tool
     imported into the offline tool without errors, but it has not been tested against the portal, and a real client's
     data can differ from the sample. Import each file into the GST offline tool and check it there before filing.
-    Quarterly filers, and the supplies listed under Confirmation, are not covered.
+    The quarterly return and the reading of the IFF file follow the same structure but have **not** been tested
+    against the offline tool or the portal yet. The supplies listed under Confirmation are not covered.
 
 ## Filing Tracker & Notices
 

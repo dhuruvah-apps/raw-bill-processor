@@ -47,6 +47,17 @@ class HsnRules:
 
 
 @dataclass(frozen=True)
+class IffFile:
+    """An IFF (invoice furnishing facility) file as filed on the portal: what it says it holds."""
+
+    gstin: str  # the supplier's GSTIN, "" when the file does not say
+    period: str  # the month it was filed for (MM-YYYY), "" when the file does not say
+    documents: frozenset[tuple[str, str]]  # ``(buyer's GSTIN, document number as compared)`` of every invoice and note
+    invoices: int
+    notes: int
+
+
+@dataclass(frozen=True)
 class SeriesRange:
     """A series of document numbers (such as INV/26-27/001 to INV/26-27/010) as Table 13 reports it."""
 
