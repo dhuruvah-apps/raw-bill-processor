@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import logging
 import os
 import re
 import shutil
@@ -20,6 +21,7 @@ from PIL import Image
 from watchdog.events import FileSystemEvent, FileSystemEventHandler
 from watchdog.observers import Observer
 
+from gst_auto.core import app_settings
 from gst_auto.core.exceptions_util import clear_intake_failure, record_intake_failure, resolve_intake_exceptions
 from gst_auto.core.gstin import VALID_STATE_CODES, repair_gstin
 from gst_auto.core.log_config import setup_logging
@@ -29,31 +31,14 @@ from gst_auto.pipeline.bill_checks import client_match, review_notes
 from gst_auto.pipeline.image_prep import prepare_image
 from gst_auto.pipeline.invoice_pages import as_invoice_list, merge_pages
 
+logger = logging.getLogger(__name__)
+
 # ================= CONFIGURATION =================
 BASE_DIR = CLIENTS_DIR
-GEMINI_MODEL = "gemini-3.5-flash-lite"
-API_DELAY_SECONDS = 6.0
 SUPPORTED_EXTS = {".csv", ".xls", ".xlsx", ".pdf", ".jpg", ".jpeg", ".png", ".tif", ".tiff", ".bmp", ".webp"}
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".tif", ".tiff", ".bmp", ".webp"}
 
 GSTIN_REGEX = re.compile(r"^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$")
-
-ITEM_GST_HINTS = [
-    ("cake", "1905", 5.0),
-    ("candle", "3406", 18.0),
-    ("balloon", "9505", 18.0),
-    ("ballons", "9505", 18.0),
-    ("chocolate", "1806", 18.0),
-    ("pepsi", "2202", 28.0),
-    ("sprite", "2202", 28.0),
-    ("mask", "9505", 18.0),
-    ("samosa", "1905", 5.0),
-    ("snack", "1905", 5.0),
-    ("delivery", "9967", 18.0),
-    ("consulting", "9983", 18.0),
-    ("software", "9983", 18.0),
-    ("service", "9983", 18.0),
-]
 
 CANONICAL_COLUMNS = [
     "record_hash", "client_gstin", "return_period", "supply_direction",
@@ -236,9 +221,9 @@ def call_gemini_with_retry(
 
     for attempt in range(1, retries + 1):
         try:
-            time.sleep(API_DELAY_SECONDS)
+            time.sleep(app_settings.number("ai_delay_seconds"))
             response = get_ai_client().models.generate_content(
-                model=GEMINI_MODEL,
+                model=app_settings.text("ai_model"),
                 contents=contents,
                 config=types.GenerateContentConfig(
                     response_mime_type="application/json",
@@ -253,7 +238,7 @@ def call_gemini_with_retry(
         except Exception as exc:
             if "429" in str(exc) and attempt < retries:
                 wait = 30 * attempt
-                print(f"[Rate Limit] Sleeping {wait}s before retry {attempt}/{retries}...")
+                logger.warning("Rate limited by the AI service; waiting %ss before retry %s/%s", wait, attempt, retries)
                 time.sleep(wait)
             else:
                 raise
@@ -321,7 +306,7 @@ def _invoices_frame(pages: list[list[dict[str, Any]]]) -> pd.DataFrame:
     invoices = merge_pages(pages)
     found = sum(len(page) for page in pages)
     if len(pages) > 1:
-        print(f"  -> {len(pages)} pages: {found} invoice part(s) joined into {len(invoices)} invoice(s)")
+        logger.info("  -> %s pages: %s invoice part(s) joined into %s invoice(s)", len(pages), found, len(invoices))
     return pd.DataFrame(invoices)
 
 def _is_float(value: object) -> TypeGuard[float | np.floating[Any]]:
@@ -420,7 +405,7 @@ def validate_row(row: pd.Series[Any]) -> str:
         reasons.append(wrong_client)
 
     calc_total = row["taxable_value"] + row["cgst"] + row["sgst"] + row["igst"] + row["cess"]
-    if row["grand_total"] > 0 and abs(calc_total - row["grand_total"]) > 1.5:
+    if row["grand_total"] > 0 and abs(calc_total - row["grand_total"]) > app_settings.number("bill_total_tolerance"):
         reasons.append(f"MATH_MISMATCH(calc={calc_total:.2f},doc={row['grand_total']:.2f})")
 
     return "; ".join(reasons)
@@ -475,14 +460,14 @@ def _is_true(value: object) -> bool:
 
 def infer_hsn_sac(description: object) -> str:
     text = _clean_text(description).lower()
-    for hint, hsn_sac, _ in ITEM_GST_HINTS:
+    for hint, hsn_sac, _ in app_settings.hints("item_gst_hints"):
         if hint in text:
             return hsn_sac
     return ""
 
 def infer_tax_rate(description: object) -> float:
     text = _clean_text(description).lower()
-    for hint, _, tax_rate in ITEM_GST_HINTS:
+    for hint, _, tax_rate in app_settings.hints("item_gst_hints"):
         if hint in text:
             return tax_rate
     return 0.0
@@ -581,7 +566,7 @@ def enrich_bill_row(row: pd.Series[Any], client_gstin: str) -> pd.Series[Any]:
     for name, value in tax_values.items():
         enriched[name] = value
     expected_total = taxable - discount + sum(tax_values.values())
-    if grand_total <= 0 or (discount <= 0 and abs(grand_total - expected_total) > 1.5):
+    if grand_total <= 0 or (discount <= 0 and abs(grand_total - expected_total) > app_settings.number("bill_total_tolerance")):
         grand_total = expected_total
     enriched["grand_total"] = grand_total
 
@@ -622,7 +607,7 @@ def process_single_file(file_path: Path) -> None:
     fname_lower = file_path.name.lower()
     file_hint = "SALES" if "sale" in fname_lower else ("PURCHASE" if "purch" in fname_lower or "pur_" in fname_lower else "")
 
-    print(f"[Processing] {client_gstin} | {return_period} | {file_path.name}")
+    logger.info("[Processing] %s | %s | %s", client_gstin, return_period, file_path.name)
     try:
         df = extract_from_file(file_path)
         if df.empty:
@@ -693,10 +678,10 @@ def process_single_file(file_path: Path) -> None:
             append_deduplicated_csv(exceptions_dir / "intake_exceptions.csv", exc_df)
 
         shutil.move(str(file_path), str(archive_dir / file_path.name))
-        print(f"  -> Done: {len(clean_df)} clean, {len(exc_df)} exceptions")
+        logger.info("  -> Done: %s clean, %s exceptions", len(clean_df), len(exc_df))
 
     except Exception as exc:
-        print(f"  -> [ERROR] Failed on {file_path.name}: {exc}")
+        logger.exception("Failed on %s", file_path.name)
         record_intake_failure(exceptions_dir, file_path.name, str(exc))
         shutil.move(str(file_path), str(exceptions_dir / f"FAILED_{file_path.name}"))
 
@@ -707,7 +692,7 @@ class IntakeEventHandler(FileSystemEventHandler):
             process_single_file(Path(os.fsdecode(event.src_path)))
 
 def sweep_existing_backlog() -> None:
-    print("Sweeping existing files in 01_Raw_Uploads folders...")
+    logger.info("Sweeping existing files in 01_Raw_Uploads folders...")
     for raw_file in BASE_DIR.rglob("01_Raw_Uploads/*"):
         if raw_file.is_file():
             process_single_file(raw_file)
@@ -722,7 +707,7 @@ def retry_failed_files() -> int:
         if failed.is_file()
     )
     if not failed_copies:
-        print("No failed bill files to retry.")
+        logger.info("No failed bill files to retry.")
         return 0
 
     remaining = 0
@@ -731,7 +716,7 @@ def retry_failed_files() -> int:
         raw_dir = failed_copy.parent.parent / "01_Raw_Uploads"
         raw_file = raw_dir / original_name
         if raw_file.exists():
-            print(f"  -> [ERROR] Cannot retry {original_name}: a raw upload with that name already exists")
+            logger.error("  -> Cannot retry %s: a raw upload with that name already exists", original_name)
             remaining += 1
             continue
 
@@ -741,7 +726,7 @@ def retry_failed_files() -> int:
         if failed_copy.exists():
             remaining += 1
 
-    print(f"Retry complete: {len(failed_copies) - remaining} succeeded, {remaining} still failed")
+    logger.info("Retry complete: %s succeeded, %s still failed", len(failed_copies) - remaining, remaining)
     return remaining
 
 
@@ -757,7 +742,7 @@ def main(argv: list[str] | None = None) -> int:
     observer = Observer()
     observer.schedule(IntakeEventHandler(), str(BASE_DIR), recursive=True)
     observer.start()
-    print(f"Watching {BASE_DIR} for incoming client files... (Press Ctrl+C to stop)")
+    logger.info("Watching %s for incoming client files... (Press Ctrl+C to stop)", BASE_DIR)
     try:
         while True:
             time.sleep(5)

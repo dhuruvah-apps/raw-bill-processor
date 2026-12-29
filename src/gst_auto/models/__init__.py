@@ -44,6 +44,7 @@ from gst_auto.models.gstr1 import Gstr1Doc, Gstr1Line, HsnRules, IffFile, Series
 from gst_auto.models.mail import FetchResult, ReminderResult, ReminderTarget, UnmatchedEmail
 from gst_auto.models.master import Dataset, ImportResult
 from gst_auto.models.scoring import BillScore, ExpectedBill, FieldResult, ScoreReport
+from gst_auto.models.settings import Setting
 
 __all__ = [
     "Amounts",
@@ -79,6 +80,7 @@ __all__ = [
     "ReviewCounts",
     "ScoreReport",
     "SeriesRange",
+    "Setting",
     "TaxSplit",
     "TrackerSnapshot",
     "UnmatchedEmail",

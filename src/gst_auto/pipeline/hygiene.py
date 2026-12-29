@@ -7,8 +7,8 @@ from pathlib import Path
 
 import pandas as pd
 
-from gst_auto.core import data_paths, report_paths, turnover
-from gst_auto.core.gstin import VALID_GST_RATES, VALID_STATE_CODES, verify_gstin_checksum
+from gst_auto.core import app_settings, data_paths, report_paths, turnover
+from gst_auto.core.gstin import VALID_STATE_CODES, verify_gstin_checksum
 from gst_auto.core.hsn_rules import (
     EIGHT_DIGIT_CSV,
     HSN_MASTER_JSON,
@@ -26,7 +26,6 @@ from gst_auto.pipeline.bill_review import approved_bill_hashes
 
 BASE_DIR = CLIENTS_DIR
 MASTER_CSV = data_paths.data_file("client_master.csv")
-DEFAULT_PERIOD = "11-2026"
 
 # How a client's period ended up
 READY = "READY_FOR_STEP4"
@@ -55,6 +54,7 @@ def run_row_hygiene(row: pd.Series, max_inv_date: date, rules: HsnRules = NO_HSN
     sgst = float(row.get("sgst", 0.0))
     igst = float(row.get("igst", 0.0))
     total_tax = cgst + sgst + igst
+    split_tolerance = app_settings.number("bill_split_tolerance")
 
     if direction not in {"SALES", "PURCHASE"}:
         errors.append("MISSING_SUPPLY_DIRECTION")
@@ -82,7 +82,7 @@ def run_row_hygiene(row: pd.Series, max_inv_date: date, rules: HsnRules = NO_HSN
                 errors.append(f"INTRA_STATE_WITH_IGST(pos={pos},igst={igst:.2f})")
             if cgst <= 0 or sgst <= 0:
                 errors.append(f"INTRA_STATE_MISSING_CGST_SGST(cgst={cgst:.2f},sgst={sgst:.2f})")
-            elif abs(cgst - sgst) > 0.50:
+            elif abs(cgst - sgst) > split_tolerance:
                 errors.append(f"CGST_SGST_UNEQUAL(cgst={cgst:.2f},sgst={sgst:.2f})")
         else:
             if cgst > 0.01 or sgst > 0.01:
@@ -99,7 +99,8 @@ def run_row_hygiene(row: pd.Series, max_inv_date: date, rules: HsnRules = NO_HSN
 
     if taxable > 0 and total_tax > 0:
         eff_rate = (total_tax / taxable) * 100.0
-        if not any(abs(eff_rate - valid) <= 0.5 for valid in VALID_GST_RATES):
+        rates, rate_tolerance = app_settings.numbers("gst_rates"), app_settings.number("hygiene_rate_tolerance")
+        if not any(abs(eff_rate - valid) <= rate_tolerance for valid in rates):
             errors.append(f"NON_STANDARD_TAX_RATE({eff_rate:.2f}%)")
 
     inv_date_str = str(row.get("invoice_date", "")).strip()
@@ -123,7 +124,7 @@ def _clear_outputs(proc_dir: Path, hygiene_exc_path: Path) -> None:
         (proc_dir / name).unlink(missing_ok=True)
 
 
-def run_hygiene_for_period(period: str = DEFAULT_PERIOD, *, approved_only: bool = False) -> HygieneReport:
+def run_hygiene_for_period(period: str | None = None, *, approved_only: bool = False) -> HygieneReport:
     """Check every client's bills for the period and write the files the GST returns are built from.
 
     With `approved_only`, bills the operator has not approved yet are left out (and counted), as the Tally
@@ -132,6 +133,7 @@ def run_hygiene_for_period(period: str = DEFAULT_PERIOD, *, approved_only: bool 
     if not MASTER_CSV.exists():
         raise FileNotFoundError(f"Missing {MASTER_CSV}. Ensure client_master.csv exists.")
 
+    period = period or app_settings.default_period()
     max_inv_date = period_end_date(period)
     results: list[ClientHygiene] = []
     consolidated_exceptions: list[pd.DataFrame] = []
@@ -226,7 +228,7 @@ def run_hygiene_for_period(period: str = DEFAULT_PERIOD, *, approved_only: bool 
 
 def main() -> None:
     setup_logging()
-    target_period = sys.argv[1] if len(sys.argv) > 1 else DEFAULT_PERIOD
+    target_period = sys.argv[1] if len(sys.argv) > 1 else None
     run_hygiene_for_period(target_period)
 
 

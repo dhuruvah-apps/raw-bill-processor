@@ -1,4 +1,5 @@
 import csv
+import logging
 import os
 import smtplib
 import socket
@@ -12,15 +13,14 @@ from typing import Literal
 
 import pandas as pd
 
-from gst_auto.core import data_paths, report_paths
+from gst_auto.core import app_settings, data_paths, report_paths
 from gst_auto.core.log_config import setup_logging
 from gst_auto.core.mail import SMTP_HOST, SMTP_PORT, practice_name
 from gst_auto.core.workspace import ENV_FILE
 
-DEFAULT_PERIOD = "11-2026"
+logger = logging.getLogger(__name__)
 VENDOR_MASTER_CSV = data_paths.data_file("vendor_master.csv")
 CLIENT_MASTER_CSV = data_paths.data_file("client_master.csv")
-DELAY_SECONDS = 2.0
 
 def load_env_if_needed() -> None:
     env_path = ENV_FILE
@@ -79,7 +79,7 @@ def sync_and_load_vendor_master(followup_df: pd.DataFrame) -> dict[str, dict[str
             for item in sorted(existing.values(), key=lambda x: x["supplier_gstin"]):
                 writer.writerow(item)
         if newly_added > 0:
-            print(f"[Vendor Master] Added {newly_added} new supplier GSTIN(s) to {VENDOR_MASTER_CSV.name}.")
+            logger.info("[Vendor Master] Added %s new supplier GSTIN(s) to %s.", newly_added, VENDOR_MASTER_CSV.name)
 
     return existing
 
@@ -97,7 +97,8 @@ def format_invoice_lines(group_df: pd.DataFrame) -> str:
         )
     return "\n".join(lines)
 
-def send_vendor_itc_reminders(period: str = DEFAULT_PERIOD, dry_run: bool = False, cc_client: bool = False) -> None:
+def send_vendor_itc_reminders(period: str | None = None, dry_run: bool = False, cc_client: bool = False) -> None:
+    period = period or app_settings.default_period()
     load_env_if_needed()
     sender_email = os.environ.get("GMAIL_SENDER", "").strip()
     app_password = os.environ.get("GMAIL_APP_PASSWORD", "").replace(" ", "").strip()
@@ -113,7 +114,7 @@ def send_vendor_itc_reminders(period: str = DEFAULT_PERIOD, dry_run: bool = Fals
 
     df = pd.read_csv(followup_path, dtype={"supplier_gstin": str, "client_gstin": str, "invoice_no": str})
     if df.empty:
-        print(f"No vendor discrepancies found in {followup_path.name}.")
+        logger.info("No vendor discrepancies found in %s.", followup_path.name)
         return
 
     vendor_map = sync_and_load_vendor_master(df)
@@ -161,12 +162,14 @@ def send_vendor_itc_reminders(period: str = DEFAULT_PERIOD, dry_run: bool = Fals
                 s_name = vendor_info.get("supplier_name") or str(group["supplier_name"].iloc[0] or s_gstin).strip()
 
                 if not to_email or "@" not in to_email:
-                    print(f"[SKIP] Client {c_code} -> Vendor {s_gstin} ({s_name[:22]}): Add email in vendor_master.csv")
+                    logger.warning(
+                        "[SKIP] Client %s -> Vendor %s (%s): Add email in vendor_master.csv", c_code, s_gstin, s_name[:22],
+                    )
                     skipped_count += 1
                     continue
 
                 if pair_key in already_sent:
-                    print(f"[SKIP] Client {c_code} -> Vendor {s_gstin}: Already notified for {period}")
+                    logger.info("[SKIP] Client %s -> Vendor %s: Already notified for %s", c_code, s_gstin, period)
                     skipped_count += 1
                     continue
 
@@ -195,7 +198,10 @@ def send_vendor_itc_reminders(period: str = DEFAULT_PERIOD, dry_run: bool = Fals
                 )
 
                 if dry_run:
-                    print(f"[DRY RUN] To: {to_email} | Client: {c_code} | Vendor: {s_gstin} | Invoices: {len(group)} | ITC: Rs.{itc_at_risk:,.2f}")
+                    logger.info(
+                        "[DRY RUN] To: %s | Client: %s | Vendor: %s | Invoices: %s | ITC: Rs.%s",
+                        to_email, c_code, s_gstin, len(group), f"{itc_at_risk:,.2f}",
+                    )
                 elif server is not None:
                     server.send_message(msg)
                     writer.writerow({
@@ -208,18 +214,21 @@ def send_vendor_itc_reminders(period: str = DEFAULT_PERIOD, dry_run: bool = Fals
                         "itc_at_risk": itc_at_risk,
                         "status": "SENT",
                     })
-                    print(f"[SENT] Client {c_code} -> Vendor {s_gstin} <{to_email}> ({len(group)} inv | Rs.{itc_at_risk:,.2f})")
+                    logger.info(
+                        "[SENT] Client %s -> Vendor %s <%s> (%s inv | Rs.%s)",
+                        c_code, s_gstin, to_email, len(group), f"{itc_at_risk:,.2f}",
+                    )
                     sent_count += 1
-                    time.sleep(DELAY_SECONDS)
+                    time.sleep(app_settings.number("email_delay_seconds"))
     finally:
         if server:
             server.quit()
 
-    print(f"\nDone! Vendor Emails Sent: {sent_count} | Skipped: {skipped_count}")
+    logger.info("Done! Vendor Emails Sent: %s | Skipped: %s", sent_count, skipped_count)
 
 def main() -> None:
     setup_logging()
-    target_period = sys.argv[1] if len(sys.argv) > 1 and not sys.argv[1].startswith("--") else DEFAULT_PERIOD
+    target_period = sys.argv[1] if len(sys.argv) > 1 and not sys.argv[1].startswith("--") else None
     is_dry_run = "--dry-run" in sys.argv
     cc_flag = "--cc-client" in sys.argv
     send_vendor_itc_reminders(target_period, dry_run=is_dry_run, cc_client=cc_flag)

@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any, Self
 import pandas as pd
 import pytest
 
+from gst_auto.core import app_settings
 from gst_auto.core.periods import fy_periods
 from gst_auto.pipeline import filing_tracker_and_audit as ft
 
@@ -147,9 +148,17 @@ def test_negative_cash_has_no_interest_and_bad_date_is_ignored() -> None:
 
 
 def test_notice_default_sla_days() -> None:
-    assert ft.NOTICE_DEFAULT_SLA_DAYS["ASMT-10"] == 30
-    assert ft.NOTICE_DEFAULT_SLA_DAYS["DRC-01A"] == 15
-    assert ft.NOTICE_DEFAULT_SLA_DAYS["REG-17"] == 7
+    assert ft.notice_sla_days()["ASMT-10"] == 30
+    assert ft.notice_sla_days()["DRC-01A"] == 15
+    assert ft.notice_sla_days()["REG-17"] == 7
+
+
+def test_changed_settings_change_due_dates_late_fee_and_interest() -> None:
+    app_settings.save({"due_day_gstr3b": 18, "late_fee_daily": 100.0, "interest_rate_percent": 12.0})
+    due = ft.get_statutory_due_date("11-2026", "GSTR3B", "MONTHLY", "33AAAAA0000A1Z5")
+    assert due == date(2026, 12, 18)
+    days, fee, interest = ft.calculate_late_fee_and_interest(date(2026, 12, 18), "2026-12-28", False, 36500.0, TODAY)
+    assert (days, fee, interest) == (10, 1000.0, 120.0)
 
 
 # ---------- filing register ----------
@@ -302,7 +311,7 @@ def test_sync_notices_creates_empty_register_and_notice_folders(tracker: Workspa
 
 
 def test_log_portal_notice_applies_default_sla_days_and_sections(
-    tracker: Workspace, capsys: pytest.CaptureFixture[str]
+    tracker: Workspace, caplog: pytest.LogCaptureFixture
 ) -> None:
     ft.log_portal_notice(GSTIN.lower(), "asmt-10", "zd01", iso(-10), demand_rs=1500)
     ft.log_portal_notice(GSTIN, "DRC-01A", "zd02", iso(-10))
@@ -317,7 +326,7 @@ def test_log_portal_notice_applies_default_sla_days_and_sections(
     assert notices.loc["ZD02", "section_invoked"] == "Sec 73/74"
     assert notices.loc["ZD03", "reply_due_date"] == iso(20)  # unknown form: 30 days
     assert notices.loc["ZD03", "section_invoked"] == "Sec 16"
-    assert "[NOTICE LOGGED]" in capsys.readouterr().out
+    assert "[NOTICE LOGGED]" in caplog.text
 
 
 def test_log_portal_notice_same_ref_replaces_row(tracker: Workspace) -> None:
@@ -356,7 +365,7 @@ def test_notice_sla_status_from_days_remaining(tracker: Workspace, due_offset: i
     assert row["days_remaining"] == str(due_offset)
 
 
-def test_log_notice_reply_closes_notice(tracker: Workspace, capsys: pytest.CaptureFixture[str]) -> None:
+def test_log_notice_reply_closes_notice(tracker: Workspace, caplog: pytest.LogCaptureFixture) -> None:
     ft.log_portal_notice(GSTIN, "ASMT-10", "ZD01", iso(-30), due_date_str=iso(-1))
     assert str(read_notices(tracker).loc[0, "sla_status"]).startswith("OVERDUE")
 
@@ -365,7 +374,7 @@ def test_log_notice_reply_closes_notice(tracker: Workspace, capsys: pytest.Captu
 
     row = read_notices(tracker).iloc[0]
     assert (row["reply_arn"], row["reply_filed_date"], row["sla_status"]) == ("REPLY-ARN-9", iso(0), "REPLIED_CLOSED")
-    assert "[NOTICE REPLY LOGGED]" in capsys.readouterr().out
+    assert "[NOTICE REPLY LOGGED]" in caplog.text
 
 
 def test_log_notice_reply_errors(tracker: Workspace) -> None:

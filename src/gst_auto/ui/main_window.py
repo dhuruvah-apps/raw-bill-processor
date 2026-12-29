@@ -29,10 +29,10 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from gst_auto.core import periods
+from gst_auto.core import app_settings, log_config, periods
 from gst_auto.core.mail import gmail_credentials
 from gst_auto.core.secrets import missing_required_secrets, save_settings
-from gst_auto.core.workspace import WORKSPACE
+from gst_auto.core.workspace import LOG_ROOT, WORKSPACE
 from gst_auto.models import (
     Bill,
     FetchResult,
@@ -163,6 +163,8 @@ class MainWindow(QMainWindow):
         self.settings_action.triggered.connect(self._open_settings)
         self.license_action = self.help_menu.addAction("")
         self.license_action.triggered.connect(self._show_license)
+        self.open_logs_action = self.help_menu.addAction("")
+        self.open_logs_action.triggered.connect(self._open_logs_folder)
 
         self.setup_banner = QFrame()
         self.setup_banner.setStyleSheet(
@@ -181,7 +183,7 @@ class MainWindow(QMainWindow):
         controls = QHBoxLayout()
         self.period_label = QLabel()
         controls.addWidget(self.period_label)
-        self.period_input = QLineEdit("11-2026")
+        self.period_input = QLineEdit(app_settings.default_period())
         self.period_input.setMaximumWidth(130)
         self.period_input.editingFinished.connect(self._update_exceptions_button)
         controls.addWidget(self.period_input)
@@ -302,6 +304,7 @@ class MainWindow(QMainWindow):
         self.exit_action.setText(text("exit", self.language))
         self.settings_action.setText(text("settings_action", self.language))
         self.license_action.setText(text("license_action", self.language))
+        self.open_logs_action.setText(text("open_logs_folder", self.language))
         self.setup_banner_button.setText(text("banner_button", self.language))
         self.period_label.setText(text("period", self.language))
         self.operator_label.setText(text("operator", self.language))
@@ -529,8 +532,16 @@ class MainWindow(QMainWindow):
                 self, text("action_error_title", self.language), text("open_failed", self.language, path=folder)
             )
 
+    def _open_logs_folder(self) -> None:
+        folder = log_config.log_directory() or LOG_ROOT
+        folder.mkdir(parents=True, exist_ok=True)
+        if not open_path(folder):
+            QMessageBox.warning(
+                self, text("action_error_title", self.language), text("open_failed", self.language, path=folder)
+            )
+
     def _period(self) -> str:
-        return self.period_input.text().strip() or bill_review.DEFAULT_PERIOD
+        return self.period_input.text().strip() or app_settings.default_period()
 
     def _operator(self) -> str:
         return self.operator_input.text().strip() or text("operator", self.language).lower()
@@ -571,10 +582,12 @@ class MainWindow(QMainWindow):
         values = dialog.values()
         try:
             save_settings(values)
+            app_settings.save(dialog.app_values())
         except (OSError, ValueError) as exc:
             QMessageBox.critical(self, text("settings_error", self.language), str(exc))
             return
         self.missing_settings = missing_required_secrets()
+        log_config.set_level()
         apply_theme(configured_theme())
         index = self.language_combo.findData(values["GST_AUTO_LANGUAGE"])
         if index >= 0 and index != self.language_combo.currentIndex():
@@ -624,6 +637,9 @@ class MainWindow(QMainWindow):
     def _worker_error(self, message: str) -> None:
         self._set_busy(False)
         self.status_bar.showMessage(text("error", self.language))
+        log_folder = log_config.log_directory()
+        if log_folder is not None:
+            message += "\n\n" + text("error_see_log", self.language, path=log_folder)
         QMessageBox.critical(self, text("error_title", self.language), message)
 
     def _process_bills(self) -> None:

@@ -3,14 +3,15 @@ from __future__ import annotations
 
 import csv
 import json
+import logging
 import sys
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, cast
 
 import pandas as pd
 
-from gst_auto.core import data_paths
-from gst_auto.core.log_config import setup_logging
+from gst_auto.core import app_settings, data_paths
+from gst_auto.core.log_config import audit, setup_logging
 from gst_auto.core.periods import financial_year
 from gst_auto.core.workspace import CLIENTS_DIR
 from gst_auto.models import ReviewCounts
@@ -22,8 +23,8 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 BASE_DIR = CLIENTS_DIR
+logger = logging.getLogger(__name__)
 MASTER_CSV = data_paths.data_file("client_master.csv")
-DEFAULT_PERIOD = "11-2026"
 QUEUE_FILE = "bill_approval_queue.csv"
 QUEUE_COLUMNS = ["approval_status", "queued_at", "operator", "decided_at", "rejection_reason"]
 
@@ -69,8 +70,9 @@ def review_counts(period_dir: Path) -> ReviewCounts:
     )
 
 
-def pending_bill_rows(period: str = DEFAULT_PERIOD) -> list[dict[str, str]]:
+def pending_bill_rows(period: str | None = None) -> list[dict[str, str]]:
     """Return pending queue rows with client context for GUI/other callers."""
+    period = period or app_settings.default_period()
     rows: list[dict[str, str]] = []
     for code, gstin, period_dir in _client_periods(period):
         path = queue_path(period_dir / "02_Processed")
@@ -121,6 +123,7 @@ def decide_bill(
         queue.loc[matches, "decided_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         queue.loc[matches, "rejection_reason"] = rejection_reason if status == "REJECTED" else ""
         queue.to_csv(path, index=False)
+        audit("bill decided", status=status, period=period, bill=record_hash[:12], operator=operator or "-")
         return True
     return False
 
@@ -147,8 +150,9 @@ def _client_periods(period: str) -> list[tuple[str, str, Path]]:
     return periods
 
 
-def queue_processed_bills(period: str = DEFAULT_PERIOD) -> list[Path]:
+def queue_processed_bills(period: str | None = None) -> list[Path]:
     """Create/update per-client approval queues from canonical bills."""
+    period = period or app_settings.default_period()
     queued_paths: list[Path] = []
     now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
@@ -187,10 +191,10 @@ def queue_processed_bills(period: str = DEFAULT_PERIOD) -> list[Path]:
         queue.to_csv(path, index=False)
         queued_paths.append(path)
         pending = int((queue["approval_status"] == "PENDING").sum())
-        print(f"[Bill Review] {code}_{gstin} | {period} | {pending} pending")
+        logger.info("[Bill Review] %s_%s | %s | %s pending", code, gstin, period, pending)
 
     if not queued_paths:
-        print(f"No processed bills found for period {period}.")
+        logger.info("No processed bills found for period %s.", period)
     return queued_paths
 
 
@@ -232,11 +236,12 @@ def _print_bill(row: pd.Series[Any]) -> None:
 
 
 def review_pending_bills(
-    period: str = DEFAULT_PERIOD,
+    period: str | None = None,
     operator: str = "",
     input_fn: Callable[[str], str] = input,
 ) -> int:
     """Interactively approve or reject pending bills."""
+    period = period or app_settings.default_period()
     reviewed = 0
     if not operator:
         operator = input_fn("Operator name: ").strip() or "operator"
@@ -276,7 +281,8 @@ def review_pending_bills(
     return reviewed
 
 
-def list_pending_bills(period: str = DEFAULT_PERIOD) -> int:
+def list_pending_bills(period: str | None = None) -> int:
+    period = period or app_settings.default_period()
     pending_count = 0
     for code, gstin, period_dir in _client_periods(period):
         path = queue_path(period_dir / "02_Processed")
@@ -298,7 +304,7 @@ def list_pending_bills(period: str = DEFAULT_PERIOD) -> int:
 def main(argv: list[str] | None = None) -> int:
     setup_logging()
     args = list(sys.argv[1:] if argv is None else argv)
-    period = args[0] if args and not args[0].startswith("--") else DEFAULT_PERIOD
+    period = args[0] if args and not args[0].startswith("--") else None
     if "--queue" in args:
         queue_processed_bills(period)
     if "--list" in args:

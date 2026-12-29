@@ -6,9 +6,12 @@ If anything goes wrong the original image is used unchanged.
 """
 from __future__ import annotations
 
+import logging
+
 import numpy as np
 from PIL import Image, ImageOps
 
+logger = logging.getLogger(__name__)
 MAX_SIDE = 2400
 SKEW_LIMIT_DEG = 10.0
 MIN_SKEW_DEG = 0.5
@@ -74,6 +77,6 @@ def prepare_image(img: Image.Image) -> Image.Image:
                 angle, resample=Image.Resampling.BICUBIC, expand=True, fillcolor=(255, 255, 255)
             )
         return ImageOps.autocontrast(prepared, cutoff=1, preserve_tone=True)
-    except Exception as exc:
-        print(f"[Image] Could not clean up the image ({exc}); using the original.")
+    except Exception:
+        logger.warning("Could not clean up the image; using the original", exc_info=True)
         return img.copy()

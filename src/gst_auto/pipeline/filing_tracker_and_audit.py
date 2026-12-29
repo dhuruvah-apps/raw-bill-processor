@@ -1,6 +1,7 @@
 import csv
 import hashlib
 import json
+import logging
 import os
 import sys
 from collections.abc import Sequence
@@ -11,20 +12,20 @@ from typing import Any, TypedDict
 
 import pandas as pd
 
-from gst_auto.core import data_paths, periods, report_paths, turnover
-from gst_auto.core.log_config import setup_logging
+from gst_auto.core import app_settings, data_paths, periods, report_paths, turnover
+from gst_auto.core.log_config import audit, setup_logging
 from gst_auto.core.mail import gmail_credentials, open_smtp, practice_name
 from gst_auto.core.periods import financial_year, fy_periods
 from gst_auto.core.workspace import CLIENTS_DIR, ENV_FILE
 from gst_auto.models import ClientChoice, FilingRow, NoticeAlert, NoticeRow, TrackerSnapshot
 
 BASE_DIR = CLIENTS_DIR
+logger = logging.getLogger(__name__)
 MASTER_CSV = data_paths.data_file("client_master.csv")
-DEFAULT_PERIOD = "11-2026"
 
 QRMP_QUARTER_END_MONTHS = {6, 9, 12, 3}
 NOT_REQUIRED = {"IFF": "OPTIONAL", "PMT06": "PAY_IF_DUE"}  # returns that carry no duty to file, and their status
-QRMP_GROUP1_STATES = {"33", "32", "29", "36", "37", "34", "35", "31", "27", "24", "22", "23", "30", "26"}
+
 
 class PeriodMetrics(TypedDict):
     books_sales_tax: float
@@ -56,14 +57,9 @@ class AnnualAuditRow(TypedDict):
     gstr9_readiness: str
 
 
-NOTICE_DEFAULT_SLA_DAYS = {
-    "ASMT-10": 30,
-    "DRC-01": 30,
-    "DRC-01A": 15,
-    "REG-17": 7,
-    "RFD-08": 15,
-    "SUMMONS": 7,
-}
+def notice_sla_days() -> dict[str, int]:
+    """The days allowed to reply to each kind of notice, by form (Settings > Timing)."""
+    return app_settings.pairs("notice_sla_days")
 
 def current_financial_year() -> str:
     """The financial year of today's date: where notices are filed unless another year is given."""
@@ -115,17 +111,18 @@ def get_statutory_due_date(period: str, return_type: str, freq: str, gstin: str)
     state_code = gstin[:2]
 
     if return_type == "IFF":
-        return date(next_y, next_m, 13)
+        return date(next_y, next_m, app_settings.integer("due_day_iff"))
     if return_type == "PMT06":
-        return date(next_y, next_m, 25)
+        return date(next_y, next_m, app_settings.integer("due_day_pmt06"))
+    quarter_end = is_qrmp and m in QRMP_QUARTER_END_MONTHS
     if return_type == "GSTR1":
-        day = 13 if (is_qrmp and m in QRMP_QUARTER_END_MONTHS) else 11
-        return date(next_y, next_m, day)
+        return date(next_y, next_m, app_settings.integer("due_day_gstr1_quarterly" if quarter_end else "due_day_gstr1"))
 
-    if is_qrmp and m in QRMP_QUARTER_END_MONTHS:
-        day = 22 if state_code in QRMP_GROUP1_STATES else 24
+    if quarter_end:
+        first_group = state_code in app_settings.codes("qrmp_first_group_states")
+        day = app_settings.integer("due_day_gstr3b_quarterly_first" if first_group else "due_day_gstr3b_quarterly_second")
     else:
-        day = 20
+        day = app_settings.integer("due_day_gstr3b")
     return date(next_y, next_m, day)
 
 
@@ -169,11 +166,12 @@ def calculate_late_fee_and_interest(
     if delay_days == 0:
         return 0, 0.0, 0.0
 
-    daily_fee = 20.0 if is_nil else 50.0
+    daily_fee = app_settings.number("late_fee_daily_nil" if is_nil else "late_fee_daily")
     late_fee = min(delay_days * daily_fee, turnover.late_fee_cap(band, is_nil=is_nil))
     interest = 0.0
     if return_type == "GSTR3B" and not is_nil:
-        interest = round((max(0.0, net_cash_payable) * 0.18 * delay_days) / 365.0, 2)
+        interest_rate = app_settings.number("interest_rate_percent") / 100
+        interest = round((max(0.0, net_cash_payable) * interest_rate * delay_days) / 365.0, 2)
     return delay_days, round(late_fee, 2), interest
 
 def load_period_metrics(code: str, gstin: str, period: str) -> PeriodMetrics:
@@ -409,7 +407,7 @@ def sync_and_evaluate_notices(clients: list[dict[str, str]], fy: str | None = No
             row["sla_status"] = "REPLIED_CLOSED"
         elif days_left < 0:
             row["sla_status"] = f"OVERDUE({abs(days_left)}d)"
-        elif days_left <= 7:
+        elif days_left <= app_settings.integer("notice_urgent_days"):
             row["sla_status"] = f"URGENT_({days_left}d_left)"
         else:
             row["sla_status"] = f"OPEN({days_left}d_left)"
@@ -454,9 +452,9 @@ def plan_notice_alerts(notices_df: pd.DataFrame, fy: str | None = None) -> list[
 
         if days_left < 0:
             tier = "OVERDUE"
-        elif days_left <= 2:
+        elif days_left <= app_settings.integer("notice_critical_days"):
             tier = "CRITICAL_48H"
-        elif days_left <= 7:
+        elif days_left <= app_settings.integer("notice_urgent_days"):
             tier = "URGENT_7D"
         else:
             continue
@@ -485,7 +483,7 @@ def send_partner_notice_sla_alerts(notices_df: pd.DataFrame, dry_run: bool = Fal
     fy = fy or current_financial_year()
     to_escalate = plan_notice_alerts(notices_df, fy)
     if not to_escalate:
-        print("[Notice SLA Alerts] No new <=7d or OVERDUE escalations to email.")
+        logger.info("[Notice SLA Alerts] No new <=7d or OVERDUE escalations to email.")
         return 0
     alert_log = report_paths.annual_report(fy, "sent_notice_sla_alerts_log.csv")
 
@@ -546,7 +544,8 @@ def send_partner_notice_sla_alerts(notices_df: pd.DataFrame, dry_run: bool = Fal
                 "recipients": ", ".join(recipients),
             })
 
-    print(f"[SENT] Partner SLA Alert emailed to {', '.join(recipients)} for {len(to_escalate)} notice(s).")
+    logger.info("[SENT] Partner SLA Alert emailed to %s for %s notice(s).", ", ".join(recipients), len(to_escalate))
+    audit("partner sla alert sent", notices=len(to_escalate), recipients=len(recipients))
     return len(to_escalate)
 
 def log_portal_notice(
@@ -583,7 +582,7 @@ def log_portal_notice(
     if due_date_str:
         due_dt = datetime.strptime(due_date_str.strip(), "%Y-%m-%d").date()
     else:
-        sla_days = NOTICE_DEFAULT_SLA_DAYS.get(form_clean, 30)
+        sla_days = notice_sla_days().get(form_clean, app_settings.integer("notice_sla_other_days"))
         due_dt = issue_dt + timedelta(days=sla_days)
 
     new_row: dict[str, str] = {
@@ -609,7 +608,10 @@ def log_portal_notice(
     df = pd.concat([df, pd.DataFrame([new_row])], ignore_index=True)
     df.to_csv(notice_csv, index=False)
     sync_and_evaluate_notices(clients, fy)
-    print(f"[NOTICE LOGGED] {new_row['client_code']} ({gstin_clean}) | {form_clean} | Ref: {ref_clean} | Reply Due: {due_dt}")
+    logger.info(
+        "[NOTICE LOGGED] %s (%s) | %s | Ref: %s | Reply Due: %s",
+        new_row["client_code"], gstin_clean, form_clean, ref_clean, due_dt,
+    )
 
 def log_notice_reply(notice_ref_id: str, reply_arn: str, reply_date_str: str, fy: str | None = None) -> None:
     fy = fy or current_financial_year()
@@ -623,7 +625,10 @@ def log_notice_reply(notice_ref_id: str, reply_arn: str, reply_date_str: str, fy
     df.loc[mask, "reply_arn"] = reply_arn.strip().upper()
     df.loc[mask, "reply_filed_date"] = reply_date_str.strip()
     df.to_csv(notice_csv, index=False)
-    print(f"[NOTICE REPLY LOGGED] Ref: {notice_ref_id.strip().upper()} -> Reply ARN: {reply_arn.strip().upper()} ({reply_date_str})")
+    logger.info(
+        "[NOTICE REPLY LOGGED] Ref: %s -> Reply ARN: %s (%s)",
+        notice_ref_id.strip().upper(), reply_arn.strip().upper(), reply_date_str,
+    )
 
 def log_arn_entry(gstin: str, period: str, return_type: str, arn: str, filed_date: str) -> None:
     fy = financial_year(period.strip())
@@ -643,7 +648,7 @@ def log_arn_entry(gstin: str, period: str, return_type: str, arn: str, filed_dat
     df.loc[mask, "arn"] = arn.strip().upper()
     df.loc[mask, "filed_date"] = filed_date.strip()
     df.to_csv(reg_path, index=False)
-    print(f"[ARN LOGGED] {gstin} | {period} | {return_type} -> ARN: {arn.strip().upper()} (Filed: {filed_date})")
+    logger.info("[ARN LOGGED] %s | %s | %s -> ARN: %s (Filed: %s)", gstin, period, return_type, arn.strip().upper(), filed_date)
 
 
 def _number(value: object) -> float:
@@ -773,7 +778,7 @@ def generate_annual_gstr9_audit(
     return annual_df, xlsx_out
 
 def run_step11(
-    period: str = DEFAULT_PERIOD,
+    period: str | None = None,
     run_annual: bool = False,
     send_alerts: bool = False,
     dry_run: bool = False,
@@ -781,6 +786,7 @@ def run_step11(
     if not MASTER_CSV.exists():
         raise FileNotFoundError(f"Missing {MASTER_CSV}. Ensure client_master.csv exists.")
 
+    period = period or app_settings.default_period()
     with open(MASTER_CSV, encoding="utf-8-sig") as f:
         clients = list(csv.DictReader(f))
 
@@ -848,9 +854,9 @@ def main() -> None:
         rarn_arg = sys.argv[idx + 2]
         rdate_arg = sys.argv[idx + 3] if len(sys.argv) > idx + 3 and not sys.argv[idx + 3].startswith("--") else date.today().strftime("%Y-%m-%d")
         log_notice_reply(ref_arg, rarn_arg, rdate_arg)
-        run_step11(period=DEFAULT_PERIOD, run_annual="--annual-gstr9" in sys.argv)
+        run_step11(run_annual="--annual-gstr9" in sys.argv)
     else:
-        target_period = sys.argv[1] if len(sys.argv) > 1 and not sys.argv[1].startswith("--") else DEFAULT_PERIOD
+        target_period = sys.argv[1] if len(sys.argv) > 1 and not sys.argv[1].startswith("--") else None
         run_step11(
             period=target_period,
             run_annual="--annual-gstr9" in sys.argv,

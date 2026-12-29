@@ -1,4 +1,5 @@
 import csv
+import logging
 import smtplib
 import socket
 import sys
@@ -8,13 +9,12 @@ from email.message import EmailMessage
 from pathlib import Path
 from typing import Literal
 
-from gst_auto.core import report_paths
-from gst_auto.core.log_config import setup_logging
+from gst_auto.core import app_settings, report_paths
+from gst_auto.core.log_config import audit, setup_logging
 from gst_auto.core.mail import gmail_credentials, open_smtp, practice_name
 from gst_auto.models import ReminderResult, ReminderTarget
 
-DEFAULT_PERIOD = "11-2026"
-DELAY_SECONDS = 2.0  # Gentle pacing between emails
+logger = logging.getLogger(__name__)
 
 # What a reminder run does with each client
 SEND = "SEND"
@@ -51,8 +51,9 @@ def _decide(row: dict[str, str], already_sent: set[str]) -> str:
     return SEND
 
 
-def plan_reminders(period: str = DEFAULT_PERIOD) -> list[ReminderTarget]:
+def plan_reminders(period: str | None = None) -> list[ReminderTarget]:
     """Who a reminder run would email, and who it would skip and why. Sends nothing."""
+    period = period or app_settings.default_period()
     with open(_pending_csv(period), encoding="utf-8-sig") as f:
         rows = list(csv.DictReader(f))
     already_sent = _already_sent(_sent_log(period))
@@ -65,7 +66,8 @@ def plan_reminders(period: str = DEFAULT_PERIOD) -> list[ReminderTarget]:
     ]
 
 
-def send_batch_reminders(period: str = DEFAULT_PERIOD, dry_run: bool = False) -> ReminderResult:
+def send_batch_reminders(period: str | None = None, dry_run: bool = False) -> ReminderResult:
+    period = period or app_settings.default_period()
     sender_email, app_password = gmail_credentials()
 
     if not dry_run and (not sender_email or not app_password):
@@ -81,7 +83,7 @@ def send_batch_reminders(period: str = DEFAULT_PERIOD, dry_run: bool = False) ->
         pending_rows = list(csv.DictReader(f))
 
     if not pending_rows:
-        print(f"No pending clients found in {csv_path.name}.")
+        logger.info("No pending clients found in %s.", csv_path.name)
         return ReminderResult(0, 0)
 
     sent_count = 0
@@ -111,12 +113,12 @@ def send_batch_reminders(period: str = DEFAULT_PERIOD, dry_run: bool = False) ->
 
                 decision = _decide(row, already_sent)
                 if decision == NO_EMAIL:
-                    print(f"[SKIP] {code} ({name}) -> Missing/invalid email")
+                    logger.warning("[SKIP] %s (%s) -> Missing/invalid email", code, name)
                     skipped_count += 1
                     continue
 
                 if decision == ALREADY_SENT:
-                    print(f"[SKIP] {code} ({name}) -> Already reminded for {period}")
+                    logger.info("[SKIP] %s (%s) -> Already reminded for %s", code, name, period)
                     skipped_count += 1
                     continue
 
@@ -132,12 +134,12 @@ def send_batch_reminders(period: str = DEFAULT_PERIOD, dry_run: bool = False) ->
                 )
 
                 if dry_run:
-                    print(f"[DRY RUN] Would email {to_email} | Subject: {msg['Subject']}")
+                    logger.info("[DRY RUN] Would email %s | Subject: %s", to_email, msg["Subject"])
                 elif server is not None:
                     try:
                         server.send_message(msg)
                     except (smtplib.SMTPException, OSError) as exc:
-                        print(f"[FAILED] {code} -> {name} <{to_email}>: {exc}")
+                        logger.error("[FAILED] %s -> %s <%s>: %s", code, name, to_email, exc)
                         failed.append((f"{code} - {name}", str(exc)))
                         continue
                     writer.writerow({
@@ -148,20 +150,24 @@ def send_batch_reminders(period: str = DEFAULT_PERIOD, dry_run: bool = False) ->
                         "status": "SENT",
                     })
                     log_file.flush()
-                    print(f"[SENT] {code} -> {name} <{to_email}>")
+                    logger.info("[SENT] %s -> %s <%s>", code, name, to_email)
                     sent_count += 1
-                    time.sleep(DELAY_SECONDS)
+                    time.sleep(app_settings.number("email_delay_seconds"))
     finally:
         if server:
             server.quit()
 
-    print(f"\nDone! Sent: {sent_count} | Skipped: {skipped_count}" + (f" | Failed: {len(failed)}" if failed else ""))
+    logger.info(
+        "Done! Sent: %s | Skipped: %s%s", sent_count, skipped_count, f" | Failed: {len(failed)}" if failed else "",
+    )
+    if not dry_run:
+        audit("client reminders sent", period=period, sent=sent_count, skipped=skipped_count, failed=len(failed))
     return ReminderResult(sent_count, skipped_count, failed)
 
 
 def main() -> None:
     setup_logging()
-    target_period = sys.argv[1] if len(sys.argv) > 1 else DEFAULT_PERIOD
+    target_period = sys.argv[1] if len(sys.argv) > 1 else None
     is_dry_run = "--dry-run" in sys.argv
     send_batch_reminders(target_period, dry_run=is_dry_run)
 

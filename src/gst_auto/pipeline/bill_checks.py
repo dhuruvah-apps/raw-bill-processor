@@ -14,7 +14,8 @@ from __future__ import annotations
 import difflib
 from datetime import datetime
 
-from gst_auto.core.gstin import GSTIN_REGEX, VALID_GST_RATES, verify_gstin_checksum
+from gst_auto.core import app_settings
+from gst_auto.core.gstin import GSTIN_REGEX, verify_gstin_checksum
 from gst_auto.models import Bill, as_text
 
 NOTE_SEPARATOR = " | "
@@ -22,8 +23,6 @@ IDENTITY_TAGS = ("[GSTIN]", "[DATE]", "[FIXED]")  # notes that depend on the det
 AMOUNT_TAGS = ("[TOTALS]", "[RATE]")  # notes that depend on the amounts and items an operator can edit
 GUESS_TAG = "[INFERRED]"  # a GST rate or HSN/SAC was guessed from an item name; cleared only by the operator's check
 CLOSE_GSTIN_RATIO = 0.85  # a GSTIN this similar to the client's is probably a misread of it
-ITEM_TOTAL_TOLERANCE = 2.0
-ITEM_TOTAL_TOLERANCE_PCT = 0.005
 MAX_RATE_NOTES = 3
 
 
@@ -86,17 +85,20 @@ def amount_notes(bill: Bill) -> list[str]:
     items_taxable = sum(item.taxable_value for item in bill.items)
     taxable = bill.amounts.taxable_value
     expected = items_taxable - bill.discount
-    tolerance = max(ITEM_TOTAL_TOLERANCE, ITEM_TOTAL_TOLERANCE_PCT * taxable)
+    tolerance = max(
+        app_settings.number("item_total_tolerance"), app_settings.number("item_total_tolerance_pct") / 100 * taxable,
+    )
     if items_taxable > 0 and taxable > 0 and abs(expected - taxable) > tolerance:
         notes.append(
             f"[TOTALS] The line items add up to {expected:.2f} but the bill's taxable value is {taxable:.2f}. "
             "Some items may be missing or misread."
         )
 
+    rates = app_settings.numbers("gst_rates")
     bad_rates = [
         (item.item_description or "item", item.tax_rate)
         for item in bill.items
-        if item.tax_rate > 0 and not any(abs(item.tax_rate - valid) < 0.01 for valid in VALID_GST_RATES)
+        if item.tax_rate > 0 and not any(abs(item.tax_rate - valid) < 0.01 for valid in rates)
     ]
     notes.extend(
         f"[RATE] '{name}' has a GST rate of {rate:g}%, which is not a standard GST rate."

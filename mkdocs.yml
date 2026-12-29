@@ -40,6 +40,7 @@ nav:
   - User guide:
       - Getting started: getting-started.md
       - Settings: settings.md
+      - Logs: logging.md
       - Master data: master-data.md
       - Bill processing: bill-processing.md
       - Compliance: compliance.md

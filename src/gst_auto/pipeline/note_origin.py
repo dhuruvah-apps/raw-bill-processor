@@ -14,9 +14,9 @@ import pandas as pd
 
 from gst_auto.models import as_number, as_text
 from gst_auto.pipeline.gstr1_payload import (
-    B2CL_THRESHOLD,
     SalesDataError,
     UnplacedNoteError,
+    b2cl_threshold,
     invoice_key,
     note_routes,
     read_documents,
@@ -50,7 +50,7 @@ def client_originals(client_root: Path, client_gstin: str) -> dict[str, bool]:
                 value = sum(as_number(row.get(name)) for name in ("taxable_value", "cgst", "sgst", "igst", "cess"))
             inter_state = as_text(row.get("pos_state_code")).zfill(2) != client_state
             unregistered = not as_text(row.get("counterparty_gstin"))
-            seen[invoice_key(as_text(row.get("invoice_no")))].add(unregistered and inter_state and value > B2CL_THRESHOLD)
+            seen[invoice_key(as_text(row.get("invoice_no")))].add(unregistered and inter_state and value > b2cl_threshold())
     return {key: next(iter(outcomes)) for key, outcomes in seen.items() if key and len(outcomes) == 1}
 
 

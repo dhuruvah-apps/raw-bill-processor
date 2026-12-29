@@ -1,6 +1,7 @@
 """Load local bootstrap settings and application secrets from Phase."""
 from __future__ import annotations
 
+import logging
 import os
 from typing import TYPE_CHECKING
 
@@ -11,6 +12,7 @@ from gst_auto.core.workspace import ENV_FILE
 if TYPE_CHECKING:
     from pathlib import Path
 
+logger = logging.getLogger(__name__)
 PHASE_HOST = "https://console.phase.dev"
 PHASE_APP_NAME = "RawBillProcessor"
 PHASE_ENV_NAME = "Development"
@@ -86,7 +88,7 @@ def load_secrets_if_available(env_file: Path = ENV_FILE) -> list[str]:
     try:
         load_phase_secrets(env_file)
     except Exception as exc:  # startup must succeed with nothing configured
-        print(f"[Settings] {exc}")
+        logger.warning("[Settings] %s", exc)
     return missing_required_secrets()
 
 
@@ -107,5 +109,8 @@ def save_settings(values: dict[str, str], env_file: Path = ENV_FILE) -> None:
     env_file.parent.mkdir(parents=True, exist_ok=True)
     env_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
+    changed = sorted(key for key, value in values.items() if os.environ.get(key, "") != value)
     for key, value in values.items():
         os.environ[key] = value
+    if changed:
+        logging.getLogger("gst_auto.audit").info("settings saved | changed=%s", ",".join(changed))  # names only

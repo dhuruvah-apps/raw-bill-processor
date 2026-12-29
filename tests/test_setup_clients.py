@@ -3,6 +3,8 @@ from types import ModuleType
 
 import pytest
 
+from gst_auto.core import app_settings
+from gst_auto.core.periods import fy_periods
 from gst_auto.pipeline import setup_clients
 from tests.sample_clients import Workspace
 
@@ -31,21 +33,33 @@ def test_sanitize_code(raw: str, expected: str) -> None:
     assert setup_clients.sanitize_code(raw) == expected
 
 
-def test_generate_folders_builds_full_tree(sc: ModuleType, workspace: Workspace, capsys: pytest.CaptureFixture[str]) -> None:
+def test_generate_folders_builds_full_tree(sc: ModuleType, workspace: Workspace, caplog: pytest.LogCaptureFixture) -> None:
     workspace.write_master()
 
     sc.generate_folders()
 
-    root = workspace.clients / f"C999_{VALID_GSTIN}" / sc.FINANCIAL_YEAR
-    assert sorted(p.name for p in root.iterdir()) == sorted(sc.PERIODS)
-    for period in sc.PERIODS:
+    root = workspace.clients / f"C999_{VALID_GSTIN}" / "2026-27"  # the financial year of the default period
+    periods = fy_periods("2026-27")
+    assert sorted(p.name for p in root.iterdir()) == sorted(periods)
+    for period in periods:
         subs = sorted(p.name for p in (root / period).iterdir())
         assert subs == sorted(sc.SUBFOLDERS)
 
-    out = capsys.readouterr().out
-    assert f"[OK] C999_{VALID_GSTIN} (Demo Engineering Pvt Ltd) -> {len(sc.PERIODS)} periods ready" in out
+    out = caplog.text
+    assert f"[OK] C999_{VALID_GSTIN} (Demo Engineering Pvt Ltd) -> {len(periods)} periods ready" in out
     assert "Provisioned folders for 1 clients" in out
     assert "Skipped invalid rows" not in out
+
+
+def test_generate_folders_follows_the_default_period_and_can_be_given_a_year(sc: ModuleType, workspace: Workspace) -> None:
+    workspace.write_master()
+    app_settings.save({"default_period": "05-2027"})
+
+    sc.generate_folders()
+    sc.generate_folders("2024-25")
+
+    root = workspace.clients / f"C999_{VALID_GSTIN}"
+    assert sorted(p.name for p in root.iterdir()) == ["2024-25", "2027-28"]
 
 
 def test_generate_folders_normalises_code_and_gstin_case(sc: ModuleType, workspace: Workspace) -> None:
@@ -56,7 +70,7 @@ def test_generate_folders_normalises_code_and_gstin_case(sc: ModuleType, workspa
     assert (workspace.clients / f"C7_{VALID_GSTIN}").is_dir()
 
 
-def test_generate_folders_skips_invalid_rows_and_reports_them(sc: ModuleType, workspace: Workspace, capsys: pytest.CaptureFixture[str]) -> None:
+def test_generate_folders_skips_invalid_rows_and_reports_them(sc: ModuleType, workspace: Workspace, caplog: pytest.LogCaptureFixture) -> None:
     workspace.write_master(
         client("GOOD", VALID_GSTIN),
         client("BADGST", "NOT-A-GSTIN"),
@@ -67,7 +81,7 @@ def test_generate_folders_skips_invalid_rows_and_reports_them(sc: ModuleType, wo
     sc.generate_folders()
 
     assert [p.name for p in workspace.clients.iterdir()] == [f"GOOD_{VALID_GSTIN}"]
-    out = capsys.readouterr().out
+    out = caplog.text
     assert "Provisioned folders for 1 clients" in out
     assert "Skipped invalid rows:" in out
     assert "Row 3: BADGST | NOT-A-GSTIN -> Invalid client_code or 15-digit GSTIN" in out

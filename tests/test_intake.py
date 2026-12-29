@@ -262,7 +262,7 @@ def period(workspace: Workspace) -> Period:
     return Period(workspace)
 
 
-def test_valid_csv_is_archived_and_rows_become_canonical(period: Period, capsys: pytest.CaptureFixture[str]) -> None:
+def test_valid_csv_is_archived_and_rows_become_canonical(period: Period, caplog: pytest.LogCaptureFixture) -> None:
     path = period.upload_csv("sales_nov.csv", [invoice("INV-1"), invoice("INV-2", taxable_value=2000, cgst=0,
                                                                          sgst=0, igst=360, grand_total=2360)])
 
@@ -278,7 +278,7 @@ def test_valid_csv_is_archived_and_rows_become_canonical(period: Period, capsys:
     assert set(canon["return_period"]) == {"11-2026"}
     assert set(canon["source_file"]) == {"sales_nov.csv"}
     assert not (period.exceptions / "intake_exceptions.csv").exists()
-    out = capsys.readouterr().out
+    out = caplog.text
     assert f"[Processing] {CLIENT_GSTIN} | 11-2026 | sales_nov.csv" in out
     assert "-> Done: 2 clean, 0 exceptions" in out
 
@@ -331,7 +331,7 @@ def test_explicit_direction_column_beats_filename_hint(period: Period) -> None:
     assert period.canonical()["supply_direction"].tolist() == ["PURCHASE"]
 
 
-def test_bad_rows_go_to_intake_exceptions_while_good_rows_pass(period: Period, capsys: pytest.CaptureFixture[str]) -> None:
+def test_bad_rows_go_to_intake_exceptions_while_good_rows_pass(period: Period, caplog: pytest.LogCaptureFixture) -> None:
     path = period.upload_csv("sales_nov.csv", [invoice("GOOD"), invoice("BAD", taxable_value=0, grand_total=180)])
 
     intake.process_single_file(path)
@@ -341,7 +341,7 @@ def test_bad_rows_go_to_intake_exceptions_while_good_rows_pass(period: Period, c
     assert exc["invoice_no"].tolist() == ["BAD"]
     assert exc["exception_reason"].tolist() == ["ZERO_OR_NEGATIVE_TAXABLE"]
     assert exc["source_file"].tolist() == ["sales_nov.csv"]
-    assert "-> Done: 1 clean, 1 exceptions" in capsys.readouterr().out
+    assert "-> Done: 1 clean, 1 exceptions" in caplog.text
     assert (period.archive / "sales_nov.csv").exists()
 
 
@@ -388,7 +388,7 @@ def test_same_invoice_in_second_file_is_deduplicated(period: Period) -> None:
     assert canon["source_file"].tolist() == ["sales_b.csv"]
 
 
-def test_corrupt_xlsx_is_recorded_as_failure(period: Period, capsys: pytest.CaptureFixture[str]) -> None:
+def test_corrupt_xlsx_is_recorded_as_failure(period: Period, caplog: pytest.LogCaptureFixture) -> None:
     path = period.raw / "sales_corrupt.xlsx"
     path.write_bytes(b"this is not an excel workbook")
 
@@ -400,7 +400,8 @@ def test_corrupt_xlsx_is_recorded_as_failure(period: Period, capsys: pytest.Capt
     assert failures["source_file"].tolist() == ["sales_corrupt.xlsx"]
     assert failures["error"].notna().all()
     assert not (period.processed / "canonical_ready.csv").exists()
-    assert "[ERROR] Failed on sales_corrupt.xlsx" in capsys.readouterr().out
+    failure = next(record for record in caplog.records if "Failed on sales_corrupt.xlsx" in record.getMessage())
+    assert failure.levelname == "ERROR" and failure.exc_info  # the log keeps the traceback
 
 
 def test_failing_again_does_not_duplicate_failure_row(period: Period) -> None:

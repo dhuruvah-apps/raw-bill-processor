@@ -7,19 +7,15 @@ from typing import Any, TypedDict
 
 import pandas as pd
 
-from gst_auto.core import data_paths, report_paths
+from gst_auto.core import app_settings, data_paths, report_paths
 from gst_auto.core.exceptions_util import clear_report_csv, clear_stage_issue, record_stage_issue
 from gst_auto.core.log_config import setup_logging
+from gst_auto.core.periods import financial_year
 from gst_auto.core.workspace import CLIENTS_DIR
 
 BASE_DIR = CLIENTS_DIR
 MASTER_CSV = data_paths.data_file("client_master.csv")
-FINANCIAL_YEAR = "2026-27"
-DEFAULT_PERIOD = "11-2026"
 GSTR2B_ISSUE = "gstr2b_recon_issue"
-
-EXACT_TOLERANCE = 1.0      # Rs. 1 rounding tolerance
-FUZZY_TOLERANCE = 5.0      # Rs. 5 minor rounding/cess tolerance
 
 
 class Gstr2bRow(TypedDict):
@@ -272,6 +268,7 @@ def reconcile_client(books_df: pd.DataFrame, g2b_df: pd.DataFrame) -> pd.DataFra
         suffixes=("_book", "_2b"),
     )
 
+    exact, fuzzy = app_settings.number("recon_exact_tolerance"), app_settings.number("recon_fuzzy_tolerance")
     results: list[ReconRow] = []
     for _, r in merged.iterrows():
         in_books = pd.notna(r.get("total_tax_books"))
@@ -294,11 +291,11 @@ def reconcile_client(books_df: pd.DataFrame, g2b_df: pd.DataFrame) -> pd.DataFra
                 status = "INELIGIBLE_IN_2B"
                 ims_action = "REJECT_OR_MARK_INELIGIBLE"
                 claimable_itc = 0.0
-            elif abs(tax_diff) <= EXACT_TOLERANCE and abs(tx_b - tx_2b) <= EXACT_TOLERANCE:
+            elif abs(tax_diff) <= exact and abs(tx_b - tx_2b) <= exact:
                 status = "EXACT_MATCH"
                 ims_action = "ACCEPT_IN_IMS"
                 claimable_itc = tax_2b
-            elif abs(tax_diff) <= FUZZY_TOLERANCE:
+            elif abs(tax_diff) <= fuzzy:
                 status = "FUZZY_TOLERANCE_MATCH"
                 ims_action = "ACCEPT_IN_IMS"
                 claimable_itc = min(tax_b, tax_2b)
@@ -380,10 +377,12 @@ def make_consolidated_2b_row(
         "in_2b_not_in_books": unbooked_2b_cnt,
     }
 
-def run_step6_reconciliation(period: str = DEFAULT_PERIOD) -> None:
+def run_step6_reconciliation(period: str | None = None) -> None:
     if not MASTER_CSV.exists():
         raise FileNotFoundError(f"Missing {MASTER_CSV}. Ensure client_master.csv exists.")
 
+    period = period or app_settings.default_period()
+    fy = financial_year(period)
     fp = period.replace("-", "")
     dashboard_rows: list[DashboardRow] = []
     consolidated_rows: list[Consolidated2bRow] = []
@@ -398,7 +397,7 @@ def run_step6_reconciliation(period: str = DEFAULT_PERIOD) -> None:
         gstin = client.get("gstin", "").strip().upper()
         freq = client.get("filing_frequency", "Monthly").strip()
 
-        period_dir = BASE_DIR / f"{code}_{gstin}" / FINANCIAL_YEAR / period
+        period_dir = BASE_DIR / f"{code}_{gstin}" / fy / period
         proc_dir = period_dir / "02_Processed"
         g2b_dir = period_dir / "05_GSTR2B_Input"
         recon_dir = period_dir / "06_2B_Reconciliation"
@@ -542,7 +541,7 @@ def run_step6_reconciliation(period: str = DEFAULT_PERIOD) -> None:
 
 def main() -> None:
     setup_logging()
-    target_period = sys.argv[1] if len(sys.argv) > 1 and not sys.argv[1].startswith("--") else DEFAULT_PERIOD
+    target_period = sys.argv[1] if len(sys.argv) > 1 and not sys.argv[1].startswith("--") else None
     run_step6_reconciliation(target_period)
 
 

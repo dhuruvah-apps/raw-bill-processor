@@ -16,6 +16,7 @@ import pandas as pd
 
 from gst_auto.core import data_paths, periods, turnover
 from gst_auto.core.hsn_rules import EIGHT_DIGIT_CSV, HSN_MASTER_JSON, SAC_MASTER_JSON, rules_for_band
+from gst_auto.core.log_config import audit
 from gst_auto.core.periods import financial_year
 from gst_auto.core.workspace import CLIENTS_DIR
 from gst_auto.models import Gstr1Client, Gstr1Overview
@@ -290,6 +291,7 @@ def _freeze(state: Gstr1Client, period: str, operator: str, *, nil: bool, gaps_c
     })
     manifest = {"client_gstin": state.gstin, "period": period, "snapshots": snapshots}
     (snap_dir / MANIFEST_FILE).write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+    audit("gstr1 frozen", client=state.code, period=period, version=version, nil=nil, file=json_file, operator=operator or "-")
 
 
 def _check_quarters(period: str) -> None:
@@ -357,6 +359,7 @@ def answer_notes(period: str, client_code: str, answers: Mapping[tuple[str, str]
             frequency = row.get("filing_frequency", "").strip() or "Monthly"
             for _, folder in _month_dirs(code, gstin, period, frequency):  # a note may be in any month of the quarter
                 note_origin.record_answers(folder, answers)
+    audit("gstr1 note answers", client=code, period=period, answers=len(answers))
     hygiene.run_hygiene_for_period(period, approved_only=True)
     _check_quarters(period)
     return gstr1_overview(period)
@@ -378,5 +381,6 @@ def import_iff(period: str, client_code: str, source: Path) -> Gstr1Overview:
         if not periods.is_quarter_end(period):
             raise ValueError("Import the IFF file while preparing the last month of the quarter (March, June, September or December).")
         iff_furnished.import_iff(source, gstin, _month_dirs(code, gstin, period, frequency))
+        audit("iff imported", client=code, period=period, file=source.name)
         return gstr1_overview(period)
     raise ValueError(f"Client {code} was not found in the master data.")

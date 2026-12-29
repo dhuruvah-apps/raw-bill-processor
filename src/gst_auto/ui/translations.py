@@ -1,4 +1,5 @@
 """English and Tamil UI texts."""
+from gst_auto.ui.settings_texts import SETTING_TEXTS
 
 LANGUAGE_TEXTS = {
     "en": {
@@ -103,6 +104,8 @@ LANGUAGE_TEXTS = {
         "compliance_menu": "Compliance",
         "open_reports_folder": "Open Reports Folder",
         "open_failed": "Could not open {path}.",
+        "open_logs_folder": "Open Logs Folder",
+        "error_see_log": "Details are in the log files in {path}",
         "period_invalid": "Enter the period as MM-YYYY, for example 11-2026.",
         "hy_action": "Check Bills for GST Errors...",
         "hy_running": "Checking approved bills for GST errors...",
@@ -503,6 +506,8 @@ LANGUAGE_TEXTS = {
         "compliance_menu": "இணக்கம்",
         "open_reports_folder": "அறிக்கை கோப்புறையைத் திற",
         "open_failed": "{path} ஐத் திறக்க முடியவில்லை.",
+        "open_logs_folder": "பதிவுக் கோப்புறையைத் திற",
+        "error_see_log": "விவரங்கள் {path} இல் உள்ள பதிவுக் கோப்புகளில் உள்ளன",
         "period_invalid": "காலத்தை MM-YYYY வடிவில் உள்ளிடவும், எ.கா. 11-2026.",
         "hy_action": "பில்களில் GST பிழைகளைச் சரிபார்...",
         "hy_running": "ஒப்புதல் பெற்ற பில்களில் GST பிழைகளைச் சரிபார்க்கிறது...",
@@ -800,6 +805,9 @@ LANGUAGE_TEXTS = {
         "gst": "GST",
     },
 }
+
+for _language, _extra in SETTING_TEXTS.items():
+    LANGUAGE_TEXTS[_language].update(_extra)
 
 
 def text(key: str, language: str = "en", **kwargs: object) -> str:

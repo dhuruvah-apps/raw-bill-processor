@@ -1,5 +1,6 @@
 import csv
 import json
+import logging
 import os
 import smtplib
 import socket
@@ -13,18 +14,17 @@ from typing import Literal, TypedDict
 
 import pandas as pd
 
-from gst_auto.core import data_paths, report_paths
+from gst_auto.core import app_settings, data_paths, report_paths
 from gst_auto.core.exceptions_util import clear_stage_issue, record_stage_issue
-from gst_auto.core.log_config import setup_logging
+from gst_auto.core.log_config import audit, setup_logging
 from gst_auto.core.mail import SMTP_HOST, SMTP_PORT, practice_name
+from gst_auto.core.periods import financial_year
 from gst_auto.core.workspace import CLIENTS_DIR, ENV_FILE
 
 BASE_DIR = CLIENTS_DIR
+logger = logging.getLogger(__name__)
 MASTER_CSV = data_paths.data_file("client_master.csv")
-FINANCIAL_YEAR = "2026-27"
-DEFAULT_PERIOD = "11-2026"
 GSTR3B_ISSUE = "gstr3b_issue"
-DELAY_SECONDS = 2.0
 
 
 class ItcSetoff(TypedDict):
@@ -219,10 +219,12 @@ def compute_gst_itc_setoff(
         "net_cash_challan_payable": total_challan,
     }
 
-def build_gstr3b_and_challans(period: str = DEFAULT_PERIOD) -> pd.DataFrame:
+def build_gstr3b_and_challans(period: str | None = None) -> pd.DataFrame:
     if not MASTER_CSV.exists():
         raise FileNotFoundError(f"Missing {MASTER_CSV}. Ensure client_master.csv exists.")
 
+    period = period or app_settings.default_period()
+    fy = financial_year(period)
     fp = period.replace("-", "")
     with open(MASTER_CSV, encoding="utf-8-sig") as f:
         clients = list(csv.DictReader(f))
@@ -237,7 +239,7 @@ def build_gstr3b_and_challans(period: str = DEFAULT_PERIOD) -> pd.DataFrame:
         freq = client.get("filing_frequency", "Monthly").strip()
         email = client.get("client_email", "").strip()
 
-        period_dir = BASE_DIR / f"{code}_{gstin}" / FINANCIAL_YEAR / period
+        period_dir = BASE_DIR / f"{code}_{gstin}" / fy / period
         snap_manifest = period_dir / "04_GSTR1_Snapshot" / "snapshot_manifest.json"
         recon_csv = period_dir / "06_2B_Reconciliation" / f"2B_Recon_{gstin}_{fp}.csv"
         g3b_dir = period_dir / "07_GSTR3B_Draft"
@@ -398,7 +400,7 @@ def send_challan_approval_emails(
     targets = summary_df[summary_df["status"].isin(valid_statuses)].copy()
 
     if targets.empty:
-        print("No clients match the alert criteria for GSTR-3B challan approval.")
+        logger.info("No clients match the alert criteria for GSTR-3B challan approval.")
         return
 
     context = ssl.create_default_context()
@@ -428,12 +430,12 @@ def send_challan_approval_emails(
                 net_cash = float(r["net_cash_challan_payable"])
 
                 if not to_email or "@" not in to_email:
-                    print(f"[SKIP] {code} ({name}): Missing/invalid client email")
+                    logger.warning("[SKIP] %s (%s): Missing/invalid client email", code, name)
                     skip_cnt += 1
                     continue
 
                 if gstin in already_sent:
-                    print(f"[SKIP] {code} ({name}): Challan approval alert already sent for {period}")
+                    logger.info("[SKIP] %s (%s): Challan approval alert already sent for %s", code, name, period)
                     skip_cnt += 1
                     continue
 
@@ -473,7 +475,7 @@ def send_challan_approval_emails(
                 )
 
                 if dry_run:
-                    print(f"[DRY RUN] To: {to_email} | {code} ({name[:20]}) | Net Cash: Rs. {net_cash:,.2f}")
+                    logger.info("[DRY RUN] To: %s | %s (%s) | Net Cash: Rs. %s", to_email, code, name[:20], f"{net_cash:,.2f}")
                 else:
                     assert server is not None  # server is always connected when not a dry run
                     server.send_message(msg)
@@ -485,18 +487,22 @@ def send_challan_approval_emails(
                         "net_cash_payable": net_cash,
                         "status": "SENT",
                     })
-                    print(f"[SENT] {code} -> {name} <{to_email}> | Challan: Rs. {net_cash:,.2f}")
+                    logger.info("[SENT] %s -> %s <%s> | Challan: Rs. %s", code, name, to_email, f"{net_cash:,.2f}")
                     sent_cnt += 1
-                    time.sleep(DELAY_SECONDS)
+                    time.sleep(app_settings.number("email_delay_seconds"))
     finally:
         if server:
             server.quit()
 
-    print(f"\nChallan Alerts Done! Sent: {sent_cnt} | Skipped: {skip_cnt}")
+    logger.info("Challan Alerts Done! Sent: %s | Skipped: %s", sent_cnt, skip_cnt)
+    if not dry_run:
+        audit("challan alerts sent", period=period, sent=sent_cnt, skipped=skip_cnt)
 
 def main() -> None:
     setup_logging()
-    target_period = sys.argv[1] if len(sys.argv) > 1 and not sys.argv[1].startswith("--") else DEFAULT_PERIOD
+    target_period = (
+        sys.argv[1] if len(sys.argv) > 1 and not sys.argv[1].startswith("--") else app_settings.default_period()
+    )
     send_flag = "--send-alerts" in sys.argv
     dry_flag = "--dry-run" in sys.argv
     all_clients_flag = "--include-zero-cash" in sys.argv

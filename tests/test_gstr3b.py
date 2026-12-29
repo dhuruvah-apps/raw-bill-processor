@@ -297,13 +297,13 @@ def alert_summary(env: Workspace) -> pd.DataFrame:
     return g3b.build_gstr3b_and_challans(PERIOD)
 
 
-def test_dry_run_previews_only_clients_with_cash_due(env: Workspace, no_smtp: None, capsys: pytest.CaptureFixture[str]) -> None:
+def test_dry_run_previews_only_clients_with_cash_due(env: Workspace, no_smtp: None, caplog: pytest.LogCaptureFixture) -> None:
     summary = alert_summary(env)
-    capsys.readouterr()
+    caplog.clear()
 
     g3b.send_challan_approval_emails(summary, PERIOD, dry_run=True)
 
-    out = capsys.readouterr().out
+    out = caplog.text
     assert "[DRY RUN] To: demo@example.com | C999" in out and "Net Cash: Rs. 180.00" in out
     assert "C998" not in out and "[SENT]" not in out
     assert "Sent: 0 | Skipped: 0" in out
@@ -312,14 +312,14 @@ def test_dry_run_previews_only_clients_with_cash_due(env: Workspace, no_smtp: No
 
 
 def test_dry_run_with_zero_cash_skips_clients_without_valid_email(
-    env: Workspace, no_smtp: None, capsys: pytest.CaptureFixture[str]
+    env: Workspace, no_smtp: None, caplog: pytest.LogCaptureFixture
 ) -> None:
     summary = alert_summary(env)
-    capsys.readouterr()
+    caplog.clear()
 
     g3b.send_challan_approval_emails(summary, PERIOD, dry_run=True, include_zero_cash=True)
 
-    out = capsys.readouterr().out
+    out = caplog.text
     assert "[DRY RUN] To: demo@example.com | C999" in out
     assert "[SKIP] C998 (Second Traders): Missing/invalid client email" in out
     assert "Skipped: 1" in out

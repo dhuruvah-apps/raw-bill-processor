@@ -1,20 +1,16 @@
 import csv
+import logging
 import re
 from pathlib import Path
 
-from gst_auto.core import data_paths
+from gst_auto.core import app_settings, data_paths
 from gst_auto.core.log_config import setup_logging
+from gst_auto.core.periods import financial_year, fy_periods
 from gst_auto.core.workspace import CLIENTS_DIR
 
 BASE_DIR = CLIENTS_DIR
+logger = logging.getLogger(__name__)
 MASTER_CSV = data_paths.data_file("client_master.csv")
-
-# Configure the Financial Year and periods you want pre-created
-FINANCIAL_YEAR = "2026-27"
-PERIODS = [
-    "04-2026", "05-2026", "06-2026", "07-2026", "08-2026", "09-2026",
-    "10-2026", "11-2026", "12-2026", "01-2027", "02-2027", "03-2027"
-]
 SUBFOLDERS = ["01_Raw_Uploads", "02_Processed", "03_Exceptions"]
 
 GSTIN_REGEX = re.compile(r"^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$")
@@ -24,10 +20,14 @@ def sanitize_code(code: str) -> str:
     return re.sub(r"[^A-Za-z0-9_-]", "", code.strip().upper())
 
 
-def generate_folders() -> None:
+def generate_folders(fy: str | None = None) -> None:
+    """Create every client's folders for the twelve months of a financial year: `fy`, or the one the default period
+    (Settings > Defaults) falls in."""
     if not MASTER_CSV.exists():
         raise FileNotFoundError(f"Missing {MASTER_CSV}. Create it with your 20 clients first.")
 
+    fy = fy or financial_year(app_settings.default_period())
+    periods = fy_periods(fy)
     created_clients = 0
     skipped_rows: list[tuple[int, str, str, str]] = []
 
@@ -43,19 +43,19 @@ def generate_folders() -> None:
                 continue
 
             client_root = BASE_DIR / f"{code}_{gstin}"
-            for period in PERIODS:
+            for period in periods:
                 for sub in SUBFOLDERS:
-                    target_dir = client_root / FINANCIAL_YEAR / period / sub
+                    target_dir = client_root / fy / period / sub
                     target_dir.mkdir(parents=True, exist_ok=True)
 
             created_clients += 1
-            print(f"[OK] {code}_{gstin} ({name}) -> {len(PERIODS)} periods ready")
+            logger.info("[OK] %s_%s (%s) -> %s periods ready", code, gstin, name, len(periods))
 
-    print(f"\nSummary: Provisioned folders for {created_clients} clients under {BASE_DIR}")
+    logger.info("Summary: Provisioned folders for %s clients under %s", created_clients, BASE_DIR)
     if skipped_rows:
-        print("Skipped invalid rows:")
+        logger.warning("Skipped invalid rows:")
         for item in skipped_rows:
-            print(f"  Row {item[0]}: {item[1]} | {item[2]} -> {item[3]}")
+            logger.warning("  Row %s: %s | %s -> %s", *item)
 
 
 def main() -> None:

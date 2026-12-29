@@ -7,11 +7,12 @@ from __future__ import annotations
 
 import re
 
+from gst_auto.core import app_settings
+
 UP_TO_1_5 = "Up to 1.5 crore"
 FROM_1_5_TO_5 = "1.5 to 5 crore"
 ABOVE_5 = "Above 5 crore"
 BANDS = (UP_TO_1_5, FROM_1_5_TO_5, ABOVE_5)
-MIN_HSN_DIGITS = {UP_TO_1_5: 4, FROM_1_5_TO_5: 4, ABOVE_5: 6}
 
 _FORMS = {  # what people type, with spaces, punctuation and "crore" removed
     "upto15": UP_TO_1_5, "15to5": FROM_1_5_TO_5, "155": FROM_1_5_TO_5, "above5": ABOVE_5, "over5": ABOVE_5,
@@ -43,7 +44,10 @@ def stored_band(value: str) -> str:
 
 def min_hsn_digits(band: str) -> int | None:
     """The fewest digits an HSN/SAC code in Table 12 may have for this band, or None when no band is set."""
-    return MIN_HSN_DIGITS.get(band.strip())
+    band = band.strip()
+    if band not in BANDS:
+        return None
+    return app_settings.integer("hsn_digits_above_5cr" if band == ABOVE_5 else "hsn_digits_up_to_5cr")
 
 
 def b2c_hsn_optional(band: str) -> bool:
@@ -51,13 +55,12 @@ def b2c_hsn_optional(band: str) -> bool:
     return band.strip() in (UP_TO_1_5, FROM_1_5_TO_5)
 
 
-LATE_FEE_CAPS = {UP_TO_1_5: 2000.0, FROM_1_5_TO_5: 5000.0, ABOVE_5: 10000.0}
-NIL_LATE_FEE_CAP = 500.0
-DEFAULT_LATE_FEE_CAP = 5000.0  # what applied before the band was stored; used while no band is set
+LATE_FEE_CAP_KEYS = {UP_TO_1_5: "late_fee_cap_up_to_1_5", FROM_1_5_TO_5: "late_fee_cap_1_5_to_5", ABOVE_5: "late_fee_cap_above_5"}
 
 
 def late_fee_cap(band: str, *, is_nil: bool) -> float:
-    """The most a late fee can come to: Rs 500 for a nil return, else by turnover band."""
+    """The most a late fee can come to: a flat cap for a nil return, else by turnover band. While no band is set, the
+    cap that applied before the band was stored is used."""
     if is_nil:
-        return NIL_LATE_FEE_CAP
-    return LATE_FEE_CAPS.get(band.strip(), DEFAULT_LATE_FEE_CAP)
+        return app_settings.number("late_fee_cap_nil")
+    return app_settings.number(LATE_FEE_CAP_KEYS.get(band.strip(), "late_fee_cap_unset"))

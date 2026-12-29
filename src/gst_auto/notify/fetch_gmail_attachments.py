@@ -1,6 +1,7 @@
 import csv
 import email
 import json
+import logging
 import re
 import socket
 import sys
@@ -13,8 +14,8 @@ from typing import Literal, cast
 
 import pandas as pd
 
-from gst_auto.core import data_paths, report_paths
-from gst_auto.core.log_config import setup_logging
+from gst_auto.core import app_settings, data_paths, report_paths
+from gst_auto.core.log_config import audit, setup_logging
 from gst_auto.core.mail import gmail_credentials, open_imap
 from gst_auto.core.periods import financial_year
 from gst_auto.core.workspace import CLIENTS_DIR
@@ -24,8 +25,8 @@ from gst_auto.models import FetchResult, UnmatchedEmail
 ClientRecord = tuple[str, str, str]
 
 BASE_DIR = CLIENTS_DIR
+logger = logging.getLogger(__name__)
 MASTER_CSV = data_paths.data_file("client_master.csv")
-DEFAULT_PERIOD = "11-2026"
 ALLOWED_EXTS = {".csv", ".xls", ".xlsx", ".pdf", ".jpg", ".jpeg", ".png"}
 
 GSTIN_REGEX = re.compile(r"[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}")
@@ -136,8 +137,9 @@ def mark_gstr3b_client_approved(code: str, gstin: str, name: str, period: str, s
             "reply_snippet": snippet,
         })
 
-def fetch_attachments_and_approvals(default_period: str = DEFAULT_PERIOD, unread_only: bool = True) -> FetchResult:
+def fetch_attachments_and_approvals(default_period: str | None = None, unread_only: bool = True) -> FetchResult:
     """Save the bills clients emailed into their upload folders. Emails are only read, never marked as read."""
+    default_period = default_period or app_settings.default_period()
     user_email, app_password = gmail_credentials()
 
     if not user_email or not app_password:
@@ -158,7 +160,7 @@ def fetch_attachments_and_approvals(default_period: str = DEFAULT_PERIOD, unread
     search_criteria = "(UNSEEN)" if unread_only else "(ALL)"
     status, messages = mail.search(None, search_criteria)
     if status != "OK" or not messages[0]:
-        print("No matching emails found in Inbox.")
+        logger.info("No matching emails found in Inbox.")
         mail.logout()
         return FetchResult(0, [], 0)
 
@@ -209,7 +211,9 @@ def fetch_attachments_and_approvals(default_period: str = DEFAULT_PERIOD, unread
                     code, gstin, name = client_match
                     mark_gstr3b_client_approved(code, gstin, name, target_period, sender_addr, msg_id, reply_text)
                     approved_clients += 1
-                    print(f"[APPROVED] {code}_{gstin} ({name}) approved GSTR-3B for {target_period} -> '{reply_text[:60]}'")
+                    logger.info(
+                        "[APPROVED] %s_%s (%s) approved GSTR-3B for %s -> '%s'", code, gstin, name, target_period, reply_text[:60],
+                    )
                     writer.writerow({
                         "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
                         "message_id": msg_id,
@@ -242,7 +246,9 @@ def fetch_attachments_and_approvals(default_period: str = DEFAULT_PERIOD, unread
                 continue
 
             if not client_match:
-                print(f"[UNMATCHED] From: {sender_addr} | Subject: '{subject}' ({len(attachments)} attachment(s))")
+                logger.warning(
+                    "[UNMATCHED] From: %s | Subject: '%s' (%s attachment(s))", sender_addr, subject, len(attachments),
+                )
                 unmatched.append(UnmatchedEmail(sender_addr, subject, len(attachments)))
                 continue
 
@@ -260,7 +266,7 @@ def fetch_attachments_and_approvals(default_period: str = DEFAULT_PERIOD, unread
                     out_f.write(payload)
                 saved_files += 1
                 count_for_msg += 1
-                print(f"[SAVED] {code}_{gstin} ({target_period}) -> {target_path.name}")
+                logger.info("[SAVED] %s_%s (%s) -> %s", code, gstin, target_period, target_path.name)
 
             writer.writerow({
                 "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
@@ -276,15 +282,16 @@ def fetch_attachments_and_approvals(default_period: str = DEFAULT_PERIOD, unread
             saved_clients.add(code)
 
     mail.logout()
-    print(
-        f"\nFetch Complete! Saved {saved_files} attachment(s) | "
-        f"GSTR-3B Approvals Recorded: {approved_clients} | Unmatched emails: {len(unmatched)}"
+    logger.info(
+        "Fetch Complete! Saved %s attachment(s) | GSTR-3B Approvals Recorded: %s | Unmatched emails: %s",
+        saved_files, approved_clients, len(unmatched),
     )
+    audit("gmail fetch", saved=saved_files, approvals=approved_clients, unmatched=len(unmatched))
     return FetchResult(saved_files, sorted(saved_clients), approved_clients, unmatched)
 
 def main() -> None:
     setup_logging()
-    period_arg = sys.argv[1] if len(sys.argv) > 1 and not sys.argv[1].startswith("--") else DEFAULT_PERIOD
+    period_arg = sys.argv[1] if len(sys.argv) > 1 and not sys.argv[1].startswith("--") else None
     scan_all = "--all" in sys.argv
     fetch_attachments_and_approvals(default_period=period_arg, unread_only=not scan_all)
 

@@ -8,6 +8,7 @@ from __future__ import annotations
 import math
 from typing import TYPE_CHECKING
 
+from gst_auto.core import app_settings
 from gst_auto.core.gstin import VALID_STATE_CODES
 from gst_auto.models import Amounts, LineItem, TaxSplit
 
@@ -17,8 +18,6 @@ if TYPE_CHECKING:
 TAX_FIELDS = ("cgst", "sgst", "igst", "cess")
 AMOUNT_FIELDS = ("taxable_value", *TAX_FIELDS, "grand_total")
 HSN_LENGTHS = {4, 6, 8}
-TOTAL_TOLERANCE = 1.5  # rounding allowance between the total and its parts (same as intake)
-SPLIT_TOLERANCE = 0.5  # CGST and SGST must be equal to within this
 TAX_EPSILON = 0.01
 
 
@@ -58,7 +57,7 @@ def total_gap(amounts: Amounts) -> float:
 
 
 def total_matches(amounts: Amounts) -> bool:
-    return abs(total_gap(amounts)) <= TOTAL_TOLERANCE
+    return abs(total_gap(amounts)) <= app_settings.number("bill_total_tolerance")
 
 
 def origin_state(direction: str, client_gstin: str, counterparty_gstin: str) -> str:
@@ -88,7 +87,7 @@ def tax_split_errors(amounts: Amounts, place_of_supply: str, origin: str) -> lis
             errors.append(f"The supply is {where}, so the tax must be CGST + SGST, not IGST.")
         if cgst <= 0 or sgst <= 0:
             errors.append(f"The supply is {where}, so both CGST and SGST are needed.")
-        elif abs(cgst - sgst) > SPLIT_TOLERANCE:
+        elif abs(cgst - sgst) > app_settings.number("bill_split_tolerance"):
             errors.append(f"CGST ({cgst:.2f}) and SGST ({sgst:.2f}) must be equal.")
     else:
         where = f"from state {origin} to state {place}"

@@ -13,7 +13,7 @@ from typing import Protocol
 
 import pytest
 
-from gst_auto.core import data_paths, log_config, report_paths, workspace
+from gst_auto.core import app_settings, data_paths, log_config, report_paths, workspace
 
 
 class ReloadWorkspace(Protocol):
@@ -125,7 +125,7 @@ def test_daily_log_file_writes_timestamped_lines(log_root: Path) -> None:
 
     log_file = log_root / "demo" / f"demo_{datetime.now():%Y-%m-%d}.log"
     lines = log_file.read_text(encoding="utf-8").splitlines()
-    stamp = r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} \| "
+    stamp = r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} \| INFO \| console \| "
     assert len(lines) == 2
     assert re.fullmatch(stamp + "hello", lines[0])
     assert re.fullmatch(stamp + "world", lines[1])
@@ -143,7 +143,7 @@ def test_daily_log_file_stamps_only_at_line_start(log_root: Path) -> None:
     text = next((log_root / "demo").glob("demo_*.log")).read_text(encoding="utf-8")
     lines = text.splitlines()
     assert lines[0].endswith("| part one, part two")
-    assert lines[0].count("|") == 1
+    assert lines[0].count("|") == 3  # time | level | source | text
     assert lines[1] == ""  # blank lines are not stamped
     assert lines[2].endswith("| next")
 
@@ -189,15 +189,29 @@ def test_old_log_files_are_pruned_on_start(log_root: Path) -> None:
     other_script = folder / "other_2020-01-01.log"
     for f in (old, recent, other_script):
         f.write_text("x", encoding="utf-8")
-    _age_file(old, log_config.RETENTION_DAYS + 5)
-    _age_file(recent, log_config.RETENTION_DAYS - 5)
-    _age_file(other_script, log_config.RETENTION_DAYS + 5)
+    keep_days = app_settings.integer("log_retention_days")
+    _age_file(old, keep_days + 5)
+    _age_file(recent, keep_days - 5)
+    _age_file(other_script, keep_days + 5)
 
     log_config._DailyLogFile("demo").close()
 
     assert not old.exists()
     assert recent.exists()
     assert other_script.exists()  # only this script's pattern is pruned
+
+
+def test_how_long_log_files_are_kept_is_a_setting(log_root: Path) -> None:
+    folder = log_root / "demo"
+    folder.mkdir(parents=True)
+    week_old = folder / "demo_2026-01-01.log"
+    week_old.write_text("x", encoding="utf-8")
+    _age_file(week_old, 7)
+    app_settings.save({"log_retention_days": 3})
+
+    log_config._DailyLogFile("demo").close()
+
+    assert not week_old.exists()
 
 
 def test_setup_logging_mirrors_console_output_to_log(log_root: Path, monkeypatch: pytest.MonkeyPatch) -> None:

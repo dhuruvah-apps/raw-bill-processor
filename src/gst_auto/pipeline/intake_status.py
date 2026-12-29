@@ -1,4 +1,5 @@
 import csv
+import logging
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -6,7 +7,7 @@ from typing import NamedTuple
 
 import pandas as pd
 
-from gst_auto.core import data_paths, report_paths
+from gst_auto.core import app_settings, data_paths, report_paths
 from gst_auto.core.exceptions_util import clear_report_csv
 from gst_auto.core.log_config import setup_logging
 from gst_auto.core.periods import financial_year
@@ -14,8 +15,8 @@ from gst_auto.core.workspace import CLIENTS_DIR
 from gst_auto.models import ClientUpload, UploadStatusReport
 
 BASE_DIR = CLIENTS_DIR
+logger = logging.getLogger(__name__)
 MASTER_CSV = data_paths.data_file("client_master.csv")
-DEFAULT_PERIOD = "11-2026"
 
 # Where a client's period stands
 FOLDER_MISSING = "FOLDER_MISSING"
@@ -37,6 +38,7 @@ def count_csv_rows(csv_path: Path) -> int:
         df = pd.read_csv(csv_path)
         return len(df)
     except Exception:
+        logger.warning("Could not count the rows of %s", csv_path, exc_info=True)
         return 0
 
 
@@ -87,10 +89,11 @@ def upload_state(period_dir: Path) -> UploadState:
     return UploadState(status, total_received, clean_rows, exception_rows + failed_files)
 
 
-def scan_intake_status(period: str = DEFAULT_PERIOD) -> UploadStatusReport:
+def scan_intake_status(period: str | None = None) -> UploadStatusReport:
     if not MASTER_CSV.exists():
         raise FileNotFoundError(f"Missing {MASTER_CSV}. Ensure client_master.csv exists.")
 
+    period = period or app_settings.default_period()
     clients: list[ClientUpload] = []
     pending_reminders: list[dict[str, str]] = []
 
@@ -155,7 +158,7 @@ def scan_intake_status(period: str = DEFAULT_PERIOD) -> UploadStatusReport:
 
 def main() -> None:
     setup_logging()
-    target_period = sys.argv[1] if len(sys.argv) > 1 else DEFAULT_PERIOD
+    target_period = sys.argv[1] if len(sys.argv) > 1 else None
     scan_intake_status(target_period)
 
 

@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING
 import pandas as pd
 
 from gst_auto.core.gstin import GSTIN_REGEX, VALID_STATE_CODES
+from gst_auto.core.log_config import audit
 from gst_auto.models import Bill, LineItem, PreparedEdit
 from gst_auto.pipeline import bill_amounts, bill_review
 from gst_auto.pipeline.bill_checks import has_guess, refresh_notes, without_guess
@@ -317,6 +318,7 @@ def update_bill(
             }
             for field, (old, new) in logged.items()
         ])
+        audit("bill edited", period=period, bill=new_hash[:12], fields=",".join(logged), operator=operator or "-")
         return new_hash
 
     raise ValueError("The bill could not be found.")

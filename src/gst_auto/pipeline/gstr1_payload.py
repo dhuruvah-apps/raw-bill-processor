@@ -14,7 +14,7 @@ from collections import defaultdict
 from datetime import date, datetime
 from typing import TYPE_CHECKING, TypedDict
 
-from gst_auto.core.gstin import VALID_GST_RATES
+from gst_auto.core import app_settings
 from gst_auto.core.hsn_rules import NO_HSN_RULES, hsn_problem, may_have_no_hsn
 from gst_auto.models import Gstr1Doc, Gstr1Line, HsnRules, SeriesRange, as_number, as_text, parse_items
 from gst_auto.pipeline.bill_amounts import item_tax
@@ -27,15 +27,9 @@ if TYPE_CHECKING:
     from gst_auto.models import LineItem
 
 GSTN_VERSION = "GST3.2.5"
-B2CL_THRESHOLD = 100000.0  # an inter-state sale to an unregistered buyer above this invoice value is "B2C large"
-QUANTITY_CHECK_FROM = 50000.0  # a B2B invoice above this value should show a quantity and a unit
 DOC_NUMBERS = {"INV": 1, "DBN": 4, "CRN": 5}  # the document types of Table 13
 INVOICE_NUMBER = re.compile(r"[A-Za-z0-9/-]{1,16}")  # what the portal accepts as a document number
 HSN_LENGTHS = {4, 6, 8}
-MONEY_TOLERANCE = 1.0  # rupees: line items may differ from the bill's totals by this much
-SPLIT_TOLERANCE = 0.02  # CGST and SGST on one bill must match to within this
-RATE_TOLERANCE = 0.10  # percentage points between the worked-out rate and the nearest GST rate
-RATE_CHECK_FROM = 500.0  # the rate is checked on bills of more than this value
 MAX_SPAN = 100_000  # a series wider than this is not searched for missing numbers
 MAX_SHOWN = 5  # how many problem bills a message names
 
@@ -263,10 +257,10 @@ def single_rate(taxable: float, tax: float, value: float) -> float | None:
     if taxable <= 0:
         return None
     effective = tax / taxable * 100
-    slab = min(VALID_GST_RATES, key=lambda rate: abs(rate - effective))
-    if abs(tax - taxable * slab / 100) > MONEY_TOLERANCE:
+    slab = min(app_settings.numbers("gst_rates"), key=lambda rate: abs(rate - effective))
+    if abs(tax - taxable * slab / 100) > _money_tolerance():
         return None
-    if value > RATE_CHECK_FROM and abs(effective - slab) > RATE_TOLERANCE:
+    if value > app_settings.number("gstr1_rate_check_from") and abs(effective - slab) > app_settings.number("gstr1_rate_tolerance"):
         return None
     return slab
 
@@ -311,7 +305,7 @@ def _lines(row: Mapping[str, object], number: str, inter: bool, hsn: str, proble
     if txval <= 0:
         problems.append(f"{number}: has no taxable value")
         return []
-    if not inter and abs(camt - samt) > SPLIT_TOLERANCE:
+    if not inter and abs(camt - samt) > app_settings.number("gstr1_split_tolerance"):
         problems.append(f"{number}: CGST ({camt:.2f}) and SGST ({samt:.2f}) are not equal")
         return []
 
@@ -327,7 +321,7 @@ def _lines(row: Mapping[str, object], number: str, inter: bool, hsn: str, proble
             sum(line.txval for line in lines), sum(line.iamt for line in lines), sum(line.camt for line in lines),
             sum(line.samt for line in lines), sum(line.csamt for line in lines),
         )
-        if any(abs(a - b) > MONEY_TOLERANCE for a, b in zip(sums, header, strict=True)):
+        if any(abs(a - b) > _money_tolerance() for a, b in zip(sums, header, strict=True)):
             problems.append(
                 f"{number}: the line items add up to {sums[0]:.2f} taxable value and {sums[1] + sums[2] + sums[3]:.2f} tax,"
                 f" but the bill says {txval:.2f} and {iamt + camt + samt:.2f}"
@@ -432,18 +426,29 @@ def invoice_key(number: str) -> str:
     return re.sub(r"[^A-Z0-9]", "", number.upper())
 
 
+def b2cl_threshold() -> float:
+    """The invoice value above which an inter-state sale to an unregistered buyer is B2C large (Rs 1,00,000)."""
+    return app_settings.number("b2cl_threshold")
+
+
+def _money_tolerance() -> float:
+    """How far line items may differ from a bill's totals, in rupees."""
+    return app_settings.number("gstr1_money_tolerance")
+
+
 def is_b2cl(doc: Gstr1Doc) -> bool:
     """An invoice to an unregistered buyer in another state, above Rs 1,00,000: reported as B2C large."""
-    return doc.vtype == "INV" and not doc.cp_gstin and doc.inter_state and doc.value > B2CL_THRESHOLD
+    return doc.vtype == "INV" and not doc.cp_gstin and doc.inter_state and doc.value > b2cl_threshold()
 
 
 def quantity_check(docs: list[Gstr1Doc]) -> list[str]:
     """The numbers of B2B invoices above Rs 50,000 whose quantity or unit was not on the bill and was filled in (1 and
     OTH). The return accepts that, but a tax invoice should show the quantity, so the operator is asked to look at the
     bill first. It never blocks anything."""
+    threshold = app_settings.number("quantity_check_from")
     return [
         doc.number for doc in docs
-        if doc.vtype == "INV" and doc.cp_gstin and doc.value > QUANTITY_CHECK_FROM and any(line.assumed for line in doc.lines)
+        if doc.vtype == "INV" and doc.cp_gstin and doc.value > threshold and any(line.assumed for line in doc.lines)
     ]
 
 
@@ -467,7 +472,7 @@ def note_against_b2cl(doc: Gstr1Doc, originals: Mapping[str, bool]) -> bool | No
     """
     if not doc.inter_state:
         return False
-    if doc.vtype == "CRN" and doc.value > B2CL_THRESHOLD:
+    if doc.vtype == "CRN" and doc.value > b2cl_threshold():
         return True
     if doc.against in {"Y", "N"}:
         return doc.against == "Y"
@@ -649,7 +654,7 @@ def build_gstr1_payload(
                 "ntty": note_type, "nt_num": doc.number, "nt_dt": doc.date, "val": doc.value, "pos": doc.pos,
                 "rchrg": "N", "inv_typ": "R", "itms": _items(doc.lines),
             })
-        elif doc.inter_state and doc.value > B2CL_THRESHOLD and not note:
+        elif doc.inter_state and doc.value > b2cl_threshold() and not note:
             b2cl[doc.pos].append({
                 "inum": doc.number, "idt": doc.date, "val": doc.value, "inv_typ": "R", "itms": _inter_items(doc.lines),
             })

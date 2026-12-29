@@ -12,6 +12,7 @@ from typing import Any, NoReturn
 import pandas as pd
 import pytest
 
+from gst_auto.core import app_settings
 from gst_auto.models import UnmatchedEmail
 from gst_auto.notify import fetch_gmail_attachments as gmail
 from gst_auto.notify import send_reminders as reminders
@@ -68,20 +69,20 @@ def pending_row(code: str, email: str, gstin: str | None = None) -> dict[str, st
 
 
 def test_batch_reminders_dry_run_lists_emails_without_credentials(
-    workspace: Workspace, capsys: pytest.CaptureFixture[str]
+    workspace: Workspace, caplog: pytest.LogCaptureFixture
 ) -> None:
     pending_csv(workspace, [pending_row("C001", "c1@example.com"), pending_row("C002", "c2@example.com")])
 
     reminders.send_batch_reminders(PERIOD, dry_run=True)
 
-    out = capsys.readouterr().out
+    out = caplog.text
     assert "[DRY RUN] Would email c1@example.com | Subject: Action Required: GST Data & Bills for 11-2026 | Client C001" in out
     assert "[DRY RUN] Would email c2@example.com" in out
     assert "Done! Sent: 0 | Skipped: 0" in out
 
 
 def test_batch_reminders_skips_invalid_emails_and_already_sent(
-    workspace: Workspace, capsys: pytest.CaptureFixture[str]
+    workspace: Workspace, caplog: pytest.LogCaptureFixture
 ) -> None:
     pending_csv(workspace, [
         pending_row("C001", "c1@example.com", gstin="33aabca1111a1z1"),
@@ -95,7 +96,7 @@ def test_batch_reminders_skips_invalid_emails_and_already_sent(
 
     reminders.send_batch_reminders(PERIOD, dry_run=True)
 
-    out = capsys.readouterr().out
+    out = caplog.text
     assert "[SKIP] C001 (Client C001) -> Already reminded for 11-2026" in out
     assert "[SKIP] C002 (Client C002) -> Missing/invalid email" in out
     assert "[SKIP] C003 (Client C003) -> Missing/invalid email" in out
@@ -106,13 +107,13 @@ def test_batch_reminders_skips_invalid_emails_and_already_sent(
 
 
 def test_batch_reminders_header_only_file_reports_no_pending_clients(
-    workspace: Workspace, capsys: pytest.CaptureFixture[str]
+    workspace: Workspace, caplog: pytest.LogCaptureFixture
 ) -> None:
     pending_csv(workspace, [])
 
     reminders.send_batch_reminders(PERIOD, dry_run=True)
 
-    assert f"No pending clients found in pending_reminders_{PERIOD}.csv." in capsys.readouterr().out
+    assert f"No pending clients found in pending_reminders_{PERIOD}.csv." in caplog.text
 
 
 def test_batch_reminders_missing_file_raises(workspace: Workspace) -> None:
@@ -163,7 +164,7 @@ def vendor_ws(workspace: Workspace) -> Workspace:
 
 
 def test_sync_vendor_master_creates_file_with_new_suppliers(
-    vendor_ws: Workspace, capsys: pytest.CaptureFixture[str]
+    vendor_ws: Workspace, caplog: pytest.LogCaptureFixture
 ) -> None:
     df = pd.DataFrame([
         {"supplier_gstin": SUPPLIER_2.lower(), "supplier_name": "Pune Switchgear"},
@@ -178,11 +179,11 @@ def test_sync_vendor_master_creates_file_with_new_suppliers(
     rows = read_rows(vendor_ws.data / "vendor_master.csv")
     assert [r["supplier_gstin"] for r in rows] == sorted([SUPPLIER_1, SUPPLIER_2])
     assert all(r["supplier_email"] == "" for r in rows)
-    assert "Added 2 new supplier GSTIN(s)" in capsys.readouterr().out
+    assert "Added 2 new supplier GSTIN(s)" in caplog.text
 
 
 def test_sync_vendor_master_keeps_existing_emails_and_appends_only_new(
-    vendor_ws: Workspace, capsys: pytest.CaptureFixture[str]
+    vendor_ws: Workspace, caplog: pytest.LogCaptureFixture
 ) -> None:
     write_vendor_master(vendor_ws, [
         {"supplier_gstin": SUPPLIER_1, "supplier_name": "Chennai Steel", "supplier_email": "sales@chennai.example"},
@@ -199,7 +200,7 @@ def test_sync_vendor_master_keeps_existing_emails_and_appends_only_new(
     rows = {r["supplier_gstin"]: r for r in read_rows(vendor_ws.data / "vendor_master.csv")}
     assert rows[SUPPLIER_1]["supplier_email"] == "sales@chennai.example"
     assert rows[SUPPLIER_2]["supplier_name"] == "Pune Switchgear"
-    assert "Added 1 new supplier GSTIN(s)" in capsys.readouterr().out
+    assert "Added 1 new supplier GSTIN(s)" in caplog.text
 
 
 def test_load_client_cc_map_maps_gstin_to_email(vendor_ws: Workspace) -> None:
@@ -222,7 +223,7 @@ def test_format_invoice_lines_labels_missing_and_mismatched_invoices() -> None:
 
 
 def test_vendor_reminders_dry_run_sends_only_to_vendors_with_email(
-    vendor_ws: Workspace, capsys: pytest.CaptureFixture[str]
+    vendor_ws: Workspace, caplog: pytest.LogCaptureFixture
 ) -> None:
     write_vendor_master(vendor_ws, [
         {"supplier_gstin": SUPPLIER_1, "supplier_name": "Chennai Steel", "supplier_email": "sales@chennai.example"},
@@ -235,7 +236,7 @@ def test_vendor_reminders_dry_run_sends_only_to_vendors_with_email(
 
     vendors.send_vendor_itc_reminders(PERIOD, dry_run=True)
 
-    out = capsys.readouterr().out
+    out = caplog.text
     assert f"[DRY RUN] To: sales@chennai.example | Client: C999 | Vendor: {SUPPLIER_1} | Invoices: 2 | ITC: Rs.1,800.00" in out
     assert f"[SKIP] Client C999 -> Vendor {SUPPLIER_2}" in out and "Add email in vendor_master.csv" in out
     assert "Done! Vendor Emails Sent: 0 | Skipped: 1" in out
@@ -243,7 +244,7 @@ def test_vendor_reminders_dry_run_sends_only_to_vendors_with_email(
 
 
 def test_vendor_reminders_skip_pairs_already_in_sent_log(
-    vendor_ws: Workspace, capsys: pytest.CaptureFixture[str]
+    vendor_ws: Workspace, caplog: pytest.LogCaptureFixture
 ) -> None:
     write_vendor_master(vendor_ws, [
         {"supplier_gstin": SUPPLIER_1, "supplier_name": "Chennai Steel", "supplier_email": "sales@chennai.example"},
@@ -256,12 +257,12 @@ def test_vendor_reminders_skip_pairs_already_in_sent_log(
 
     vendors.send_vendor_itc_reminders(PERIOD, dry_run=True)
 
-    out = capsys.readouterr().out
+    out = caplog.text
     assert f"Already notified for {PERIOD}" in out
     assert "[DRY RUN]" not in out
 
 
-def test_vendor_reminders_dry_run_with_cc_client(vendor_ws: Workspace, capsys: pytest.CaptureFixture[str]) -> None:
+def test_vendor_reminders_dry_run_with_cc_client(vendor_ws: Workspace, caplog: pytest.LogCaptureFixture) -> None:
     vendor_ws.write_master({**vendor_ws.client, "gstin": CLIENT_GSTIN})
     write_vendor_master(vendor_ws, [
         {"supplier_gstin": SUPPLIER_1, "supplier_name": "Chennai Steel", "supplier_email": "sales@chennai.example"},
@@ -270,17 +271,17 @@ def test_vendor_reminders_dry_run_with_cc_client(vendor_ws: Workspace, capsys: p
 
     vendors.send_vendor_itc_reminders(PERIOD, dry_run=True, cc_client=True)
 
-    assert "[DRY RUN] To: sales@chennai.example" in capsys.readouterr().out
+    assert "[DRY RUN] To: sales@chennai.example" in caplog.text
 
 
 def test_vendor_reminders_header_only_file_reports_no_discrepancies(
-    vendor_ws: Workspace, capsys: pytest.CaptureFixture[str]
+    vendor_ws: Workspace, caplog: pytest.LogCaptureFixture
 ) -> None:
     followup_csv(vendor_ws, [])
 
     vendors.send_vendor_itc_reminders(PERIOD, dry_run=True)
 
-    assert f"No vendor discrepancies found in vendor_itc_followup_{PERIOD}.csv." in capsys.readouterr().out
+    assert f"No vendor discrepancies found in vendor_itc_followup_{PERIOD}.csv." in caplog.text
     assert not (vendor_ws.data / "vendor_master.csv").exists()
 
 
@@ -480,7 +481,7 @@ def test_a_failed_email_is_reported_and_does_not_stop_the_rest(
     monkeypatch.setenv("PRACTICE_NAME", "Dhuruvah & Co")
     server = FakeSmtp(refuse={"c002@example.com"})
     monkeypatch.setattr(reminders, "open_smtp", lambda _sender, _password: server)
-    monkeypatch.setattr(reminders, "DELAY_SECONDS", 0)
+    app_settings.save({"email_delay_seconds": 0})
 
     result = reminders.send_batch_reminders(PERIOD)
 

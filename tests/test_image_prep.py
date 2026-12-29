@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 from PIL import Image, ImageDraw
 
+from gst_auto.core import app_settings
 from gst_auto.pipeline import image_prep, intake
 
 if TYPE_CHECKING:
@@ -106,7 +107,7 @@ def test_gemini_receives_the_prepared_image(tmp_path: Path, monkeypatch: pytest.
         models = FakeModels()
 
     monkeypatch.setattr(intake, "get_ai_client", lambda: FakeClient())
-    monkeypatch.setattr(intake, "API_DELAY_SECONDS", 0)
+    app_settings.save({"ai_delay_seconds": 0})
 
     intake.call_gemini_with_retry(image_path=source)
 

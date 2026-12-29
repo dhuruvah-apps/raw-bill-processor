@@ -30,6 +30,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from gst_auto.core import app_settings
 from gst_auto.models import ClientChoice, FilingRow, NewNotice, NoticeRow, TrackerSnapshot
 from gst_auto.pipeline import filing_tracker_and_audit as tracker
 from gst_auto.ui.desktop import open_path
@@ -52,8 +53,12 @@ FILING_STATUS_KEYS = {
     "OPTIONAL": "ft_st_optional",
     "PAY_IF_DUE": "ft_st_pay_if_due",
 }
-URGENT_DAYS = 7
 DATE_FORMAT = "yyyy-MM-dd"
+
+
+def urgent_days() -> int:
+    """A notice is urgent when its reply is due within this many days (Settings > Timing)."""
+    return app_settings.integer("notice_urgent_days")
 
 
 def notice_status_text(notice: NoticeRow, language: str) -> str:
@@ -61,7 +66,7 @@ def notice_status_text(notice: NoticeRow, language: str) -> str:
         return text("ft_n_replied", language)
     if notice.days_remaining < 0:
         return text("ft_n_overdue", language, days=abs(notice.days_remaining))
-    key = "ft_n_urgent" if notice.days_remaining <= URGENT_DAYS else "ft_n_open"
+    key = "ft_n_urgent" if notice.days_remaining <= urgent_days() else "ft_n_open"
     return text(key, language, days=notice.days_remaining)
 
 
@@ -133,7 +138,7 @@ class NoticeDialog(QDialog):
             self.client_combo.addItem(f"{choice.code} - {choice.name}", choice.gstin)
         self.form_combo = QComboBox()
         self.form_combo.setEditable(True)
-        self.form_combo.addItems(list(tracker.NOTICE_DEFAULT_SLA_DAYS))
+        self.form_combo.addItems(list(tracker.notice_sla_days()))
         self.reference_input = QLineEdit()
         self.issue_input = _date_edit()
         self.standard_due = QCheckBox(text("ft_notice_standard", language))
@@ -318,7 +323,7 @@ class FilingTrackerDialog(QDialog):
                 for n in notices
             ],
             [
-                None if not n.is_open else OVERDUE_COLOR if n.days_remaining < 0 else ATTENTION if n.days_remaining <= URGENT_DAYS else None
+                None if not n.is_open else OVERDUE_COLOR if n.days_remaining < 0 else ATTENTION if n.days_remaining <= urgent_days() else None
                 for n in notices
             ],
         )
@@ -326,7 +331,7 @@ class FilingTrackerDialog(QDialog):
         to_file = [f for f in filings if tracker.is_unfiled(f.status)]
         self.summary.setText(text(
             "ft_summary", language, pending=len(to_file), overdue=sum(f.status == "OVERDUE" for f in filings),
-            open=len(open_notices), urgent=sum(n.days_remaining <= URGENT_DAYS for n in open_notices),
+            open=len(open_notices), urgent=sum(n.days_remaining <= urgent_days() for n in open_notices),
         ))
         self.record_reply_button.setEnabled(bool(open_notices))
         self.alerts_button.setEnabled(bool(open_notices))
