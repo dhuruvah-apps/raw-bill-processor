@@ -5,7 +5,6 @@ import os
 from typing import TYPE_CHECKING, cast
 
 from PySide6.QtCore import Qt, QThreadPool, Slot
-from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,

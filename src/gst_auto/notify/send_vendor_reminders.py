@@ -2,14 +2,11 @@ import csv
 import logging
 import os
 import smtplib
-import socket
 import ssl
 import sys
 import time
 from datetime import datetime
 from email.message import EmailMessage
-from pathlib import Path
-from typing import Literal
 
 import pandas as pd
 

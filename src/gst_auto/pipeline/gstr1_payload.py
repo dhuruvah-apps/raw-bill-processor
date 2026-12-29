@@ -20,7 +20,7 @@ from gst_auto.models import Gstr1Doc, Gstr1Line, HsnRules, SeriesRange, as_numbe
 from gst_auto.pipeline.bill_amounts import item_tax
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping, Sequence
+    from collections.abc import Callable, Mapping
 
     import pandas as pd
 

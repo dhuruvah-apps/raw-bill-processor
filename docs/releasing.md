@@ -67,7 +67,7 @@ installer, EXE properties and file names follow it.
 `.github/workflows/release.yml` runs when a tag like `v1.3.0` is pushed. It has three jobs:
 
 1. **Build** (Windows): checks the tag against `pyproject.toml` and `CHANGELOG.md`, installs the dependencies,
-   runs ruff, mypy and the tests, and builds with `poetry run build-app` (including the packaged exe's
+   runs ruff, mypy, pyright and the tests, and builds with `poetry run build-app` (including the packaged exe's
    self-check, which runs headless on the runner). It keeps the installer (the MSI) as a build artifact.
 2. **Sign** (only once SignPath is set up, see below): sends the installer to SignPath and waits for the
    signed one. Until then this job is skipped.

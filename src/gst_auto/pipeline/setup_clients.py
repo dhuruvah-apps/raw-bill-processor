@@ -1,7 +1,6 @@
 import csv
 import logging
 import re
-from pathlib import Path
 
 from gst_auto.core import app_settings, data_paths
 from gst_auto.core.log_config import setup_logging

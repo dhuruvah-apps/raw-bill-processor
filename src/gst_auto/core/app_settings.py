@@ -21,7 +21,7 @@ from gst_auto.core import data_paths
 from gst_auto.models import Setting
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Mapping
+    from collections.abc import Iterable, Mapping, Sequence
 
 SETTINGS_FILE = data_paths.data_file("app_settings.json")
 _audit = logging.getLogger("gst_auto.audit")
@@ -123,30 +123,40 @@ def _number(setting: Setting, raw: object) -> float:
     return value
 
 
+def _as_sequence(raw: object) -> Sequence[object] | None:
+    return cast("Sequence[object]", raw) if isinstance(raw, list | tuple) else None
+
+
+def _as_mapping(raw: object) -> Mapping[object, object] | None:
+    return cast("Mapping[object, object]", raw) if isinstance(raw, dict) else None
+
+
 def _items(raw: object) -> list[str]:
     if isinstance(raw, str):
         return [part.strip() for part in re.split(r"[,\n;]", raw) if part.strip()]
-    if isinstance(raw, list | tuple):
-        return [str(part).strip() for part in raw if str(part).strip()]
+    sequence = _as_sequence(raw)
+    if sequence is not None:
+        return [str(part).strip() for part in sequence if str(part).strip()]
     raise ValueError("must be a list")
 
 
 def _pairs(setting: Setting, raw: object) -> dict[str, int]:
-    if isinstance(raw, dict):
-        entries = [(str(name), value) for name, value in raw.items()]
+    mapping = _as_mapping(raw)
+    entries: list[tuple[str, object]] = []
+    if mapping is not None:
+        entries = [(str(name), value) for name, value in mapping.items()]
     else:
-        entries = []
         for line in _items(raw):
             name, sep, value = line.partition("=")
             if not sep:
                 raise SettingError(setting.key, f"'{line}' must be written as NAME=days")
             entries.append((name, value))
     cleaned: dict[str, int] = {}
-    for name, value in entries:
+    for name, days_raw in entries:
         label = name.strip().upper()
         if not label:
             raise SettingError(setting.key, "a name is missing")
-        days = _number(Setting(setting.key, setting.group, "int", 0, setting.minimum, setting.maximum), value)
+        days = _number(Setting(setting.key, setting.group, "int", 0, setting.minimum, setting.maximum), days_raw)
         cleaned[label] = int(days)
     if not cleaned:
         raise SettingError(setting.key, "needs at least one entry")
@@ -154,13 +164,15 @@ def _pairs(setting: Setting, raw: object) -> dict[str, int]:
 
 
 def _hints(setting: Setting, raw: object) -> list[list[Any]]:
-    if not isinstance(raw, list | tuple):
+    entries = _as_sequence(raw)
+    if entries is None:
         raise SettingError(setting.key, "must be a list of rows")
     rows: list[list[Any]] = []
-    for entry in raw:
-        if not isinstance(entry, list | tuple) or len(entry) != 3:
+    for entry in entries:
+        row = _as_sequence(entry)
+        if row is None or len(row) != 3:
             raise SettingError(setting.key, "each row needs a name, an HSN/SAC code and a GST rate")
-        word, code, rate = (str(part).strip() for part in entry)
+        word, code, rate = (str(part).strip() for part in row)
         if not word and not code and not rate:
             continue  # an empty row is left out
         digits = re.sub(r"\D", "", code)
@@ -228,12 +240,12 @@ def _stored() -> dict[str, Any]:
     key = (str(path), stat.st_mtime_ns, stat.st_size)
     if _cache["key"] != key:
         try:
-            data = json.loads(path.read_text(encoding="utf-8-sig"))
+            data: object = json.loads(path.read_text(encoding="utf-8-sig"))
         except (OSError, ValueError):
             data = {}
         values: dict[str, Any] = {}
-        for name, raw in (data if isinstance(data, dict) else {}).items():
-            if name in BY_KEY:
+        for name, raw in (_as_mapping(data) or {}).items():
+            if isinstance(name, str) and name in BY_KEY:
                 try:
                     values[name] = clean(BY_KEY[name], raw)
                 except SettingError:

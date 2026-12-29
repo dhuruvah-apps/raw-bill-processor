@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import json
-from typing import Any
+from typing import Any, cast
 from xml.etree import ElementTree as ET
 
 STATE_CODE_TO_NAME = {
@@ -202,7 +202,9 @@ def parse_items_json(value: object) -> list[dict[str, Any]]:
     if not isinstance(value, str) or not value.strip():
         return []
     try:
-        parsed = json.loads(value)
+        parsed: object = json.loads(value)
     except json.JSONDecodeError:
         return []
-    return [item for item in parsed if isinstance(item, dict)] if isinstance(parsed, list) else []
+    if not isinstance(parsed, list):
+        return []
+    return [cast("dict[str, Any]", item) for item in cast("list[object]", parsed) if isinstance(item, dict)]

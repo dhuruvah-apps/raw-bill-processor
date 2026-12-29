@@ -13,7 +13,7 @@ from __future__ import annotations
 import json
 import re
 import shutil
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 from gst_auto.models import IffFile
 
@@ -28,24 +28,36 @@ def _key(number: object) -> str:
     return re.sub(r"[^A-Z0-9]", "", str(number).upper())
 
 
+def _objects(value: object) -> list[dict[str, object]]:
+    """The JSON objects in a list (anything else in it, or a missing list, gives nothing)."""
+    if not isinstance(value, list):
+        return []
+    return [cast("dict[str, object]", item) for item in cast("list[object]", value) if isinstance(item, dict)]
+
+
+def _gstin(party: dict[str, object]) -> str:
+    return str(party.get("ctin", "")).strip().upper()
+
+
 def read_iff(path: Path) -> IffFile:
     """What an IFF file holds. Raises ValueError when it is not JSON or has no invoices or notes in it."""
     try:
-        data = json.loads(path.read_text(encoding="utf-8-sig"))
+        loaded: object = json.loads(path.read_text(encoding="utf-8-sig"))
     except (OSError, ValueError) as exc:
         raise ValueError(f"{path.name} is not a readable JSON file: {exc}") from exc
-    if not isinstance(data, dict):
+    if not isinstance(loaded, dict):
         raise ValueError(f"{path.name} is not an IFF file: it has no b2b or cdnr tables.")
+    data = cast("dict[str, object]", loaded)
 
     documents: set[tuple[str, str]] = set()
     invoices = notes = 0
-    for party in data.get("b2b") or []:
-        for invoice in party.get("inv") or []:
-            documents.add((str(party.get("ctin", "")).strip().upper(), _key(invoice.get("inum", ""))))
+    for party in _objects(data.get("b2b")):
+        for invoice in _objects(party.get("inv")):
+            documents.add((_gstin(party), _key(invoice.get("inum", ""))))
             invoices += 1
-    for party in data.get("cdnr") or []:
-        for note in party.get("nt") or []:
-            documents.add((str(party.get("ctin", "")).strip().upper(), _key(note.get("nt_num", ""))))
+    for party in _objects(data.get("cdnr")):
+        for note in _objects(party.get("nt")):
+            documents.add((_gstin(party), _key(note.get("nt_num", ""))))
             notes += 1
     if not documents:
         raise ValueError(f"{path.name} holds no invoices or notes (no b2b or cdnr entries). Is it the IFF file?")

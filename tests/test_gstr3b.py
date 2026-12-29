@@ -2,7 +2,7 @@ import csv
 import json
 import smtplib
 from pathlib import Path
-from typing import NoReturn
+from typing import Any, NoReturn, cast
 
 import pandas as pd
 import pytest
@@ -191,6 +191,11 @@ def by_code(df: pd.DataFrame) -> pd.DataFrame:
     return df.set_index("client_code")
 
 
+def client_row(df: pd.DataFrame, code: str) -> dict[str, Any]:
+    """One client's row of the summary as a plain dict (comparing Series cells is not typed as a plain bool)."""
+    return cast("dict[str, Any]", by_code(df).loc[code].to_dict())
+
+
 def test_missing_snapshot_records_issue_until_manifest_exists(env: Workspace) -> None:
     result = by_code(g3b.build_gstr3b_and_challans(PERIOD))
 
@@ -214,14 +219,14 @@ def test_challan_due_vs_zero_cash_itc_covered_with_draft_and_summary(env: Worksp
     write_manifest(env, SECOND_CLIENT, net_taxable=1000.0, net_cgst=90.0, net_sgst=90.0)
     write_recon(env, SECOND_CLIENT, cgst=90.0, sgst=90.0)
 
-    result = by_code(g3b.build_gstr3b_and_challans(PERIOD))
+    result = g3b.build_gstr3b_and_challans(PERIOD)
 
-    due = result.loc["C999"]
+    due = client_row(result, "C999")
     assert due["status"] == "CHALLAN_DUE"
     assert (due["outward_taxable"], due["outward_tax_total"], due["eligible_itc_total"]) == (3000.0, 540.0, 130.0)
     assert (due["challan_igst"], due["challan_cgst"], due["challan_sgst"], due["challan_cess"]) == (260.0, 70.0, 80.0, 0.0)
     assert due["net_cash_challan_payable"] == 410.0 and due["closing_itc_total"] == 0.0
-    covered = result.loc["C998"]
+    covered = client_row(result, "C998")
     assert covered["status"] == "ZERO_CASH_ITC_COVERED" and covered["net_cash_challan_payable"] == 0.0
 
     draft = json.loads((client_dir(env, DEMO_CLIENT) / "07_GSTR3B_Draft" / f"GSTR3B_Draft_{DEMO_CLIENT['gstin']}_{FP}.json").read_text(encoding="utf-8"))
@@ -253,7 +258,7 @@ def test_opening_ledger_balances_rcm_and_reversal_feed_the_setoff(env: Workspace
     write_manifest(env, SECOND_CLIENT)
     write_recon(env, DEMO_CLIENT, igst=100.0)
 
-    row = by_code(g3b.build_gstr3b_and_challans(PERIOD)).loc["C999"]
+    row = client_row(g3b.build_gstr3b_and_challans(PERIOD), "C999")
 
     # Rule 42/43 reversal of 50 halves the 100 IGST ITC; opening CGST ITC 30 offsets CGST; cash IGST 20 offsets IGST
     assert row["eligible_itc_total"] == 50.0
@@ -270,7 +275,7 @@ def test_rcm_alone_makes_challan_due_even_when_itc_covers_tax(env: Workspace) ->
     write_manifest(env, SECOND_CLIENT)
     write_recon(env, DEMO_CLIENT, igst=50.0)
 
-    row = by_code(g3b.build_gstr3b_and_challans(PERIOD)).loc["C999"]
+    row = client_row(g3b.build_gstr3b_and_challans(PERIOD), "C999")
 
     assert row["status"] == "CHALLAN_DUE" and row["net_cash_challan_payable"] == 40.0
 

@@ -17,7 +17,7 @@ class ReminderTarget:
 class ReminderResult:
     sent: int
     skipped: int
-    failed: list[tuple[str, str]] = field(default_factory=list)  # (client, why the email could not be sent)
+    failed: list[tuple[str, str]] = field(default_factory=list[tuple[str, str]])  # (client, why the email could not be sent)
 
 
 @dataclass(frozen=True)
@@ -32,4 +32,4 @@ class FetchResult:
     saved_files: int
     clients: list[str]  # codes of the clients whose uploads folder received files
     approvals: int  # GSTR-3B approval replies recorded
-    unmatched: list[UnmatchedEmail] = field(default_factory=list)  # bills from senders that match no client
+    unmatched: list[UnmatchedEmail] = field(default_factory=list[UnmatchedEmail])  # bills from senders that match no client

@@ -218,4 +218,4 @@ class MoveResult:
     record_hash: str
     target_code: str
     released: bool  # True: in the target client's review queue. False: held there for another reason
-    reasons: list[str] = field(default_factory=list)
+    reasons: list[str] = field(default_factory=list[str])

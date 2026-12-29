@@ -80,7 +80,8 @@ poetry run gst gui                       # open the desktop GUI
 .\scripts\build_gui.ps1                  # build dist\RawBillProcessor\ and the MSI
 poetry run pytest           # run tests
 poetry run mypy             # strict type check (src + tests)
-poetry run ruff check src tests   # lint (annotations, import order, modern syntax)
+poetry run pyright          # same engine as Pylance, so the editor and this command agree
+poetry run ruff check src tests   # lint (annotations, import order, modern syntax, unused imports)
 ```
 
 ### Phase secret setup

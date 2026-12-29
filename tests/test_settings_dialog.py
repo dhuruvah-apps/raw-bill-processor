@@ -12,7 +12,8 @@ from gst_auto.ui.settings_dialog import SettingsDialog
 @pytest.fixture
 def dialog(monkeypatch: pytest.MonkeyPatch) -> SettingsDialog:
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
-    QApplication.instance() or QApplication([])
+    if QApplication.instance() is None:
+        QApplication([])
     return SettingsDialog("en")
 
 

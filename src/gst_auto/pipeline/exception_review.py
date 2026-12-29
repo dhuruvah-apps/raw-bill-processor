@@ -15,7 +15,7 @@ import shutil
 from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 import pandas as pd
 
@@ -338,7 +338,7 @@ def move_exception(period: str, client_code: str, record_hash: str, target_code:
     target_exceptions = target_dir / EXCEPTIONS_DIR
     target_canonical = target_processed / "canonical_ready.csv"
     held_path = target_exceptions / exceptions_util.INTAKE_EXCEPTIONS
-    held_hashes = set(pd.read_csv(held_path, dtype=str, keep_default_na=False)["record_hash"]) if held_path.exists() else set()
+    held_hashes = set(cast("pd.Series[str]", pd.read_csv(held_path, dtype=str, keep_default_na=False)["record_hash"])) if held_path.exists() else set[str]()
     if moved.record_hash in _canonical_hashes(target_canonical) | held_hashes:
         raise ValueError(f"{target_code} already has this invoice. Discard the held copy instead.")
 

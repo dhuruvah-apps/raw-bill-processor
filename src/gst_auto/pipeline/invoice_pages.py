@@ -6,7 +6,7 @@ page; this module then joins the pages of a split invoice back into a single rec
 """
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -39,14 +39,17 @@ def as_invoice_list(data: object) -> list[dict[str, Any]]:
     Accepts the current shape (``{"invoices": [...]}``), a bare list, and the older single-invoice dict.
     """
     if isinstance(data, list):
-        items: list[object] = data
-    elif isinstance(data, dict) and isinstance(data.get("invoices"), list):
-        items = data["invoices"]
-    elif isinstance(data, dict) and data:
-        items = [data]
+        items = cast("list[object]", data)
+    elif isinstance(data, dict):
+        record = cast("dict[str, object]", data)
+        listed = record.get("invoices")
+        if isinstance(listed, list):
+            items = cast("list[object]", listed)
+        else:
+            items = [record] if record else []
     else:
         items = []
-    return [dict(item) for item in items if isinstance(item, dict)]
+    return [dict(cast("dict[str, Any]", item)) for item in items if isinstance(item, dict)]
 
 
 def _continues_previous(invoice: dict[str, Any], previous: dict[str, Any]) -> bool:

@@ -230,7 +230,7 @@ def _claim_component(r: "pd.Series[Any]", component: str, claim_ratio: float) ->
 def reconcile_client(books_df: pd.DataFrame, g2b_df: pd.DataFrame) -> pd.DataFrame:
     books = books_df.copy()
     if not books.empty:
-        sign = books["voucher_type"].str.upper().apply(lambda x: -1.0 if x == "CRN" else 1.0)
+        sign = 1.0 - 2.0 * (books["voucher_type"].str.upper() == "CRN")  # -1 for a credit note, else 1
         books["taxable_books"] = (books["taxable_value"].astype(float) * sign).round(2)
         books["igst_books"] = (books["igst"].astype(float) * sign).round(2)
         books["cgst_books"] = (books["cgst"].astype(float) * sign).round(2)

@@ -76,6 +76,9 @@ jobs:
       - name: Type check
         run: poetry run mypy src tests
 
+      - name: Type check (Pyright, the engine behind Pylance)
+        run: poetry run pyright
+
       - name: Test
         run: poetry run pytest -q
 

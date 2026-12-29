@@ -228,8 +228,8 @@ INVOICE_COLUMNS = ["invoice_no", "invoice_date", "counterparty_gstin",
 
 
 def invoice(no: str = "INV-1", **overrides: str | float) -> dict[str, Any]:
-    row = {"invoice_no": no, "invoice_date": "2026-11-05", "counterparty_gstin": VENDOR_GSTIN,
-           "taxable_value": 1000, "cgst": 90, "sgst": 90, "igst": 0, "cess": 0, "grand_total": 1180}
+    row: dict[str, Any] = {"invoice_no": no, "invoice_date": "2026-11-05", "counterparty_gstin": VENDOR_GSTIN,
+                           "taxable_value": 1000, "cgst": 90, "sgst": 90, "igst": 0, "cess": 0, "grand_total": 1180}
     row.update(overrides)
     return row
 

@@ -13,7 +13,7 @@ from __future__ import annotations
 import csv
 from dataclasses import replace
 from datetime import datetime
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 import pandas as pd
 
@@ -60,7 +60,7 @@ def _clean_value(field: str, value: str) -> str:
     elif field in {"invoice_date", "original_invoice_date"}:
         if field == "original_invoice_date" and not value:
             return ""
-        parsed = parse_mixed_dates(pd.Series([value]))[0]
+        parsed = cast("object", parse_mixed_dates(pd.Series([value]))[0])  # may be NaN for a date nobody could read
         if not isinstance(parsed, str):
             raise ValueError("Enter the date as YYYY-MM-DD or DD-MM-YYYY.")
         value = parsed

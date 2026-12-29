@@ -219,20 +219,21 @@ def _print_bill(row: pd.Series[Any]) -> None:
         print(f"{label:<14}: {row.get(column, '')}")
     print("Items:")
     try:
-        items = json.loads(row.get("items_json", ""))
+        loaded: object = json.loads(row.get("items_json", ""))
     except (json.JSONDecodeError, TypeError):
-        items = []
-    if isinstance(items, list):
-        for item in items:
-            if isinstance(item, dict):
-                print(
-                    "  - "
-                    f"{item.get('item_description', '')} | "
-                    f"qty={item.get('quantity', '')} | "
-                    f"rate={item.get('rate', '')} | "
-                    f"taxable={item.get('taxable_value', '')} | "
-                    f"GST={item.get('tax_rate', '')}%"
-                )
+        loaded = []
+    items = cast("list[object]", loaded) if isinstance(loaded, list) else []
+    for item in items:
+        if isinstance(item, dict):
+            detail = cast("dict[str, Any]", item)
+            print(
+                "  - "
+                f"{detail.get('item_description', '')} | "
+                f"qty={detail.get('quantity', '')} | "
+                f"rate={detail.get('rate', '')} | "
+                f"taxable={detail.get('taxable_value', '')} | "
+                f"GST={detail.get('tax_rate', '')}%"
+            )
 
 
 def review_pending_bills(

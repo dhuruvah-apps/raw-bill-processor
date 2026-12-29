@@ -12,7 +12,7 @@ from __future__ import annotations
 import csv
 import json
 import re
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 from gst_auto.core import data_paths, turnover
 from gst_auto.models import HsnRules
@@ -42,8 +42,8 @@ def load_eight_digit_prefixes(path: Path = EIGHT_DIGIT_CSV) -> tuple[str, ...]:
 
 
 def _codes(path: Path, field: str) -> list[str]:
-    entries = json.loads(path.read_text(encoding="utf-8-sig"))
-    return [re.sub(r"\D", "", str(entry.get(field, ""))) for entry in entries if isinstance(entry, dict)]
+    entries = cast("list[object]", json.loads(path.read_text(encoding="utf-8-sig")))
+    return [re.sub(r"\D", "", str(cast("dict[str, object]", entry).get(field, ""))) for entry in entries if isinstance(entry, dict)]
 
 
 def load_known_codes(hsn_path: Path = HSN_MASTER_JSON, sac_path: Path = SAC_MASTER_JSON) -> frozenset[str] | None:

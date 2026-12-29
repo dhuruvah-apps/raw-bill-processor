@@ -251,7 +251,7 @@ def test_a_missing_bill_total_is_worked_out_and_the_place_of_supply_is_padded() 
 
     [invoice] = payload["b2b"][0]["inv"]
     assert (invoice["val"], invoice["pos"]) == (1180.0, "07")
-    assert payload["hsn"]["hsn_b2b"][0]["hsn_sc"] == "998313"  # the code is cleaned to its digits
+    assert payload["hsn"].get("hsn_b2b", [])[0]["hsn_sc"] == "998313"  # the code is cleaned to its digits
 
 
 # ---------- bills with several rates ----------
@@ -265,7 +265,7 @@ def test_each_rate_of_a_bill_is_its_own_item_and_the_header_value_is_the_total()
     assert invoice["val"] == 13900.0
     assert [(i["num"], i["itm_det"]["rt"], i["itm_det"]["txval"], i["itm_det"]["iamt"]) for i in invoice["itms"]] == [
         (501, 5, 2000.0, 100.0), (1801, 18, 10000.0, 1800.0)]
-    assert [(r["hsn_sc"], r["uqc"], r["qty"], r["rt"]) for r in payload["hsn"]["hsn_b2b"]] == [
+    assert [(r["hsn_sc"], r["uqc"], r["qty"], r["rt"]) for r in payload["hsn"].get("hsn_b2b", [])] == [
         ("610910", "PCS", 10, 5), ("847130", "NOS", 1, 18)]
 
 
@@ -401,7 +401,7 @@ def test_a_sale_with_an_hsn_is_still_in_table_12_when_the_hsn_is_optional() -> N
 
     payload, _ = gp.build_gstr1_payload(CLIENT, PERIOD, pd.DataFrame([sale], columns=COLUMNS), rules=HsnRules(b2c_optional=True))
 
-    assert [r["hsn_sc"] for r in payload["hsn"]["hsn_b2c"]] == ["1905"]
+    assert [r["hsn_sc"] for r in payload["hsn"].get("hsn_b2c", [])] == ["1905"]
 
 
 # ---------- document numbers and what is refused ----------
@@ -449,7 +449,7 @@ def test_services_have_no_unit_and_no_quantity_and_goods_without_either_are_assu
         row("G-2", hsn_sac="8471"),
     )
 
-    rows = {(r["hsn_sc"], r["uqc"]): r for r in payload["hsn"]["hsn_b2b"]}
+    rows = {(r["hsn_sc"], r["uqc"]): r for r in payload["hsn"].get("hsn_b2b", [])}
     assert rows[("998313", "NA")]["qty"] == 0
     assert rows[("8471", "OTH")]["qty"] == 2  # one for each line that shows no quantity
     assert totals["assumed_unit_lines"] == 2
@@ -464,7 +464,7 @@ def test_rows_are_grouped_by_hsn_unit_and_rate_and_credit_notes_may_make_a_row_n
             taxable_value=1500.0, igst=270.0, grand_total=1770.0),
     )
 
-    rows = [(r["uqc"], r["rt"], r["qty"], r["txval"]) for r in payload["hsn"]["hsn_b2b"]]
+    rows = [(r["uqc"], r["rt"], r["qty"], r["txval"]) for r in payload["hsn"].get("hsn_b2b", [])]
     assert rows == [("BOX", 18, -2, -500.0), ("NOS", 5, 1, 1000.0), ("NOS", 18, 2, 1000.0)]
 
 
@@ -472,7 +472,7 @@ def test_registered_and_unregistered_sales_are_in_separate_hsn_tabs() -> None:
     payload, _ = build(row("A-1"), intra("A-2"))
 
     assert list(payload["hsn"]) == ["hsn_b2b", "hsn_b2c"]
-    assert payload["hsn"]["hsn_b2b"][0]["num"] == payload["hsn"]["hsn_b2c"][0]["num"] == 1  # numbered in each tab
+    assert payload["hsn"].get("hsn_b2b", [])[0]["num"] == payload["hsn"].get("hsn_b2c", [])[0]["num"] == 1  # numbered in each tab
 
 
 # ---------- Table 13 ----------

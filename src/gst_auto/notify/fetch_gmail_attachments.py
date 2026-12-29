@@ -3,14 +3,13 @@ import email
 import json
 import logging
 import re
-import socket
 import sys
 from datetime import datetime
 from email.header import decode_header
 from email.message import Message
 from email.utils import parseaddr
 from pathlib import Path
-from typing import Literal, cast
+from typing import cast
 
 import pandas as pd
 

@@ -8,7 +8,7 @@ from collections.abc import Sequence
 from datetime import date, datetime, timedelta
 from email.message import EmailMessage
 from pathlib import Path
-from typing import Any, TypedDict
+from typing import TypedDict
 
 import pandas as pd
 
@@ -86,7 +86,7 @@ def next_month_year(month: int, year: int) -> tuple[int, int]:
 
 def iff_recorded_months(gstin: str, months: Sequence[str]) -> list[str]:
     """The months, among `months`, whose IFF has an acknowledgement recorded in the filing register. Only reads."""
-    wanted, found = set(months), set()
+    wanted, found = set(months), set[str]()
     for fy in {financial_year(month) for month in months}:
         path = report_paths.annual_report(fy, f"filing_register_{fy}.csv")
         if not path.exists():
@@ -185,14 +185,14 @@ def load_period_metrics(code: str, gstin: str, period: str) -> PeriodMetrics:
     if sales_csv.exists():
         sdf = pd.read_csv(sales_csv)
         if not sdf.empty:
-            sign = sdf["voucher_type"].str.upper().apply(lambda x: -1.0 if x == "CRN" else 1.0)
+            sign = 1.0 - 2.0 * (sdf["voucher_type"].str.upper() == "CRN")  # -1 for a credit note, else 1
             books_sales_tax = round(((sdf["igst"] + sdf["cgst"] + sdf["sgst"] + sdf["cess"]) * sign).sum(), 2)
 
     books_purch_itc = 0.0
     if purch_csv.exists():
         pdf = pd.read_csv(purch_csv)
         if not pdf.empty:
-            sign = pdf["voucher_type"].str.upper().apply(lambda x: -1.0 if x == "CRN" else 1.0)
+            sign = 1.0 - 2.0 * (pdf["voucher_type"].str.upper() == "CRN")  # -1 for a credit note, else 1
             books_purch_itc = round(((pdf["igst"] + pdf["cgst"] + pdf["sgst"] + pdf["cess"]) * sign).sum(), 2)
 
     manifest_path = period_dir / "04_GSTR1_Snapshot" / "snapshot_manifest.json"
@@ -499,9 +499,9 @@ def send_partner_notice_sla_alerts(notices_df: pd.DataFrame, dry_run: bool = Fal
 
     subject = f"URGENT GST SLA ALERT: {len(to_escalate)} Portal Notice(s) Approaching/Past Reply Deadline"
     body = (
-        f"Hello Team / Partners,\n\n"
-        f"The following GST portal notice(s) have crossed an SLA reply threshold (<= 7 days / <= 48 hours / OVERDUE) "
-        f"and require immediate reply drafting/filing on the GST portal:\n\n"
+        "Hello Team / Partners,\n\n"
+        "The following GST portal notice(s) have crossed an SLA reply threshold (<= 7 days / <= 48 hours / OVERDUE) "
+        "and require immediate reply drafting/filing on the GST portal:\n\n"
         + "\n\n".join(lines)
         + "\n\nOnce replied, record the reply ARN in Raw Bill Processor: Compliance > Filing Tracker & Notices > "
         + "Notices > Record Reply.\n\n"

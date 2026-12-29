@@ -257,7 +257,7 @@ def _freeze(state: Gstr1Client, period: str, operator: str, *, nil: bool, gaps_c
     sales = pd.DataFrame(columns=EMPTY_SALES_COLUMNS) if nil else _combined_sales(month_dirs)
     nil_source = "NIL_CONFIRMED_BY_OPERATOR" if nil else ""
     quarterly = periods.is_quarterly(state.frequency)
-    furnished = iff_furnished.furnished_documents(month_dirs) if quarterly and not nil else frozenset()
+    furnished = iff_furnished.furnished_documents(month_dirs) if quarterly and not nil else frozenset[tuple[str, str]]()
 
     snapshots = _snapshots(snap_dir)
     version = len(snapshots) + 1

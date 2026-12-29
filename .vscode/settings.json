@@ -3,5 +3,7 @@
     "python.defaultInterpreterPath": "C:\\Users\\jbanthes\\AppData\\Local\\pypoetry\\Cache\\virtualenvs\\gst-auto-09otGFJG-py3.13\\Scripts\\python.exe",
     "mypy-type-checker.interpreter": [
         "C:\\Users\\jbanthes\\AppData\\Local\\pypoetry\\Cache\\virtualenvs\\gst-auto-09otGFJG-py3.13\\Scripts\\python.exe"
-    ]
+    ],
+    "mypy-type-checker.importStrategy": "fromEnvironment",
+    "ruff.importStrategy": "fromEnvironment"
 }

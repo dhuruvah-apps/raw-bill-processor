@@ -83,7 +83,7 @@ def merge_section(changelog: str, version: str, section: str, discard: str | Non
 def link_list(changelog: str) -> str:
     """The compare links under the sections: each release against the one listed after it."""
     versions = [version for version in RELEASE_HEADING.findall(changelog) if version != "Unreleased"]
-    links = []
+    links: list[str] = []
     for index, version in enumerate(versions):
         if index + 1 < len(versions):
             links.append(f"[{version}]: {REPOSITORY_URL}/compare/v{versions[index + 1]}...v{version}")

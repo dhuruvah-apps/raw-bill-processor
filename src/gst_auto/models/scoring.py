@@ -10,7 +10,7 @@ class ExpectedBill:
 
     file: str
     invoice_no: str
-    values: dict[str, str] = field(default_factory=dict)
+    values: dict[str, str] = field(default_factory=dict[str, str])
 
 
 @dataclass(frozen=True)
@@ -27,7 +27,7 @@ class BillScore:
     invoice_no: str  # the expected one
     found: bool  # the extraction produced a bill to compare with
     error: str = ""  # why the file could not be read, when it could not
-    fields: list[FieldResult] = field(default_factory=list)
+    fields: list[FieldResult] = field(default_factory=list[FieldResult])
 
     @property
     def all_correct(self) -> bool:
@@ -39,4 +39,4 @@ class BillScore:
 class ScoreReport:
     files: int
     bills: list[BillScore]
-    unexpected: list[tuple[str, str]] = field(default_factory=list)  # (file, invoice no) read but not in the answers
+    unexpected: list[tuple[str, str]] = field(default_factory=list[tuple[str, str]])  # (file, invoice no) read but not in the answers

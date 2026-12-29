@@ -3,14 +3,12 @@ import json
 import logging
 import os
 import smtplib
-import socket
 import ssl
 import sys
 import time
 from datetime import datetime
 from email.message import EmailMessage
-from pathlib import Path
-from typing import Literal, TypedDict
+from typing import TypedDict
 
 import pandas as pd
 

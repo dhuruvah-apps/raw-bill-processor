@@ -31,7 +31,7 @@ def read_bill(**overrides: str | float) -> Row:
 def answer_sheet(folder: Path, *rows: dict[str, str]) -> Path:
     path = folder / scoring.ANSWERS_NAME
     with open(path, "w", newline="", encoding="utf-8") as handle:
-        writer = csv.DictWriter(handle, fieldnames=list(scoring.ANSWER_COLUMNS))
+        writer = csv.DictWriter(handle, fieldnames=list[str](scoring.ANSWER_COLUMNS))
         writer.writeheader()
         writer.writerows(rows)
     return path

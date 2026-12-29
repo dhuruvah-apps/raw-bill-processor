@@ -1,13 +1,11 @@
 import csv
 import logging
 import smtplib
-import socket
 import sys
 import time
 from datetime import datetime
 from email.message import EmailMessage
 from pathlib import Path
-from typing import Literal
 
 from gst_auto.core import app_settings, report_paths
 from gst_auto.core.log_config import audit, setup_logging

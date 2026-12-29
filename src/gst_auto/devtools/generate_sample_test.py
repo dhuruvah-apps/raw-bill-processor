@@ -197,7 +197,7 @@ def build_sample_files(period: str = DEFAULT_PERIOD) -> None:
     print(f"  1. Sales CSV   : {sales_file} (4 rows -> Net Outward Tax: Rs. 28,800.00)")
     print(f"  2. Purchase CSV: {purch_file} (3 rows -> Books ITC: Rs. 15,300.00)")
     print(f"  3. GSTR-2B JSON: {g2b_file} (2 matched bills -> Eligible ITC: Rs. 12,600.00 | Held ITC: Rs. 2,700.00)")
-    print(f"  -> Expected Net GSTR-3B Cash Payable after Sec 49A/49B Set-Off: Rs. 16,200.00\n")
+    print("  -> Expected Net GSTR-3B Cash Payable after Sec 49A/49B Set-Off: Rs. 16,200.00\n")
 
 def scrub_csv_for_dummy(csv_path: Path) -> bool:
     if not csv_path.exists():

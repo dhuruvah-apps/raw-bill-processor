@@ -9,7 +9,6 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from PySide6.QtCore import QDate, Qt
-from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -146,7 +145,7 @@ class NoticeDialog(QDialog):
         self.due_input = _date_edit(latest_today=False)
         self.due_input.setDate(QDate.currentDate().addDays(30))
         self.due_input.setEnabled(False)
-        self.standard_due.toggled.connect(lambda standard: self.due_input.setEnabled(not standard))
+        self.standard_due.toggled.connect(self.due_input.setDisabled)  # a standard due date means the date box is off
         self.demand_input = QLineEdit()
         self.section_input = QLineEdit()
         self.remarks_input = QLineEdit()

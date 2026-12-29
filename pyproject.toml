@@ -45,6 +45,7 @@ pandas-stubs = ">=2.2"
 types-openpyxl = ">=3.1"
 pyinstaller = ">=6.0,<7.0"
 git-cliff = "^2.14.2"
+pyright = "^1.1.414"
 
 
 [tool.poetry.group.docs.dependencies]
@@ -72,7 +73,26 @@ target-version = "py311"
 src = ["src", "tests"]
 
 [tool.ruff.lint]
-select = ["ANN", "I", "UP", "RUF", "B", "PYI", "TCH", "FA"]
+select = ["ANN", "I", "UP", "RUF", "B", "PYI", "TCH", "FA", "F"]
+
+[tool.pyright]
+# Pylance reads this section, so the editor and `poetry run pyright` agree. mypy is the strict gate; this is the second opinion
+include = ["src", "tests"]
+stubPath = "typings"
+pythonVersion = "3.11"
+typeCheckingMode = "strict"
+reportUnusedImport = "none"  # ruff (F401) owns this
+reportDeprecated = "none"  # pandas-stubs marks DataFrame.iterrows deprecated; pandas itself does not
+
+[[tool.pyright.executionEnvironments]]
+root = "tests"
+extraPaths = ["src", "."]
+reportPrivateUsage = "none"  # tests may call private helpers
+reportUnknownLambdaType = "none"  # monkeypatch stubs are small untyped lambdas; mypy checks them from context
+reportUnknownArgumentType = "none"
+
+[[tool.pyright.executionEnvironments]]
+root = "src"
 
 [build-system]
 requires = ["poetry-core>=2.0.0,<3.0.0"]

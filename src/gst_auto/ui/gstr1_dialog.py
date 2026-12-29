@@ -10,7 +10,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -65,7 +64,7 @@ def next_step_text(client: Gstr1Client, language: str) -> str:
             missing = sum(len(gap.missing) for gap in client.gaps)
             return text("g1_next_gaps", language, count=missing)
         return text(f"g1_next_{client.status}", language)
-    reasons = []
+    reasons: list[str] = []
     if client.held:
         reasons.append(text("g1_block_held", language, count=client.held))
     if client.flagged:
@@ -263,7 +262,7 @@ class Gstr1Dialog(QDialog):
     def _gaps_confirmed(self, clients: list[Gstr1Client]) -> bool:
         """Ask whether the numbers missing from the document series were cancelled. Declining skips those clients."""
         language = self.language
-        lines = []
+        lines: list[str] = []
         for client in clients:
             for gap in client.gaps:
                 shown = ", ".join(gap.missing[:MAX_NUMBERS_SHOWN]) + (" ..." if len(gap.missing) > MAX_NUMBERS_SHOWN else "")

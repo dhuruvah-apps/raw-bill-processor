@@ -2,18 +2,8 @@
 from __future__ import annotations
 
 import socket
-from typing import Literal
+from typing import Any
 
-_AddrInfo = list[
-    tuple[Literal[socket.AddressFamily.AF_INET], socket.SocketKind, int, str, tuple[str, int]]
-    | tuple[
-        Literal[socket.AddressFamily.AF_INET6],
-        socket.SocketKind,
-        int,
-        str,
-        tuple[str, int, int, int] | tuple[int, bytes],
-    ]
-]
 _original_getaddrinfo = socket.getaddrinfo
 
 
@@ -24,7 +14,8 @@ def _ipv4_only_getaddrinfo(
     type: int = 0,
     proto: int = 0,
     flags: int = 0,
-) -> _AddrInfo:
+) -> list[Any]:
+    # The result type differs between the type checkers' copies of the standard library, so it is left open here
     return _original_getaddrinfo(host, port, socket.AF_INET, type, proto, flags)
 
 
