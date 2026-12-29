@@ -4,7 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ExpectedBill:
     """What a bill should read as. Fields left blank in the answer sheet are not scored."""
 
@@ -13,7 +13,7 @@ class ExpectedBill:
     values: dict[str, str] = field(default_factory=dict[str, str])
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class FieldResult:
     name: str
     expected: str
@@ -21,7 +21,7 @@ class FieldResult:
     correct: bool
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class BillScore:
     file: str
     invoice_no: str  # the expected one
@@ -35,7 +35,7 @@ class BillScore:
         return self.found and all(result.correct for result in self.fields)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ScoreReport:
     files: int
     bills: list[BillScore]

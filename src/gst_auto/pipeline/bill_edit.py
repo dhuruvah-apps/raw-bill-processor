@@ -25,7 +25,7 @@ from gst_auto.pipeline.bill_checks import has_guess, refresh_notes, without_gues
 from gst_auto.pipeline.intake import make_hash, parse_mixed_dates
 
 if TYPE_CHECKING:
-    from collections.abc import Collection, Iterable, Mapping, Sequence
+    from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
     from pathlib import Path
 
 DETAIL_FIELDS = ("counterparty_gstin", "counterparty_name", "invoice_no", "invoice_date")
@@ -49,38 +49,76 @@ def split_confirmation(changes: Mapping[str, str]) -> tuple[dict[str, str], bool
     return rest, changes.get(CONFIRM_GUESS, "").strip().upper().startswith("Y")
 
 
-def _clean_value(field: str, value: str) -> str:
-    value = value.strip()
-    if field == "counterparty_gstin":
-        value = "".join(value.upper().split())
-        if value and not GSTIN_REGEX.match(value):
-            raise ValueError("The GSTIN must be 15 characters in the standard format, e.g. 33AABCT1234D1Z1.")
-    elif field == "invoice_no" and not value:
-        raise ValueError("The invoice number cannot be empty.")
-    elif field in {"invoice_date", "original_invoice_date"}:
-        if field == "original_invoice_date" and not value:
-            return ""
-        parsed = cast("object", parse_mixed_dates(pd.Series([value]))[0])  # may be NaN for a date nobody could read
-        if not isinstance(parsed, str):
-            raise ValueError("Enter the date as YYYY-MM-DD or DD-MM-YYYY.")
-        value = parsed
-    elif field == "against_b2cl":
-        value = value.upper()[:1]
-        if value not in {"", "Y", "N"}:
-            raise ValueError("Answer Yes or No: was the original invoice a B2CL invoice?")
-    elif field in bill_amounts.AMOUNT_FIELDS:
-        value = bill_amounts.money(bill_amounts.parse_amount(value, AMOUNT_LABELS[field]))
-    elif field == "pos_state_code":
-        value = value.zfill(2) if value else ""
-        if value not in VALID_STATE_CODES:
-            raise ValueError("The place of supply must be a valid 2-digit state code, e.g. 33.")
-    elif field == "hsn_sac":
-        value = bill_amounts.clean_hsn(value)
-    elif field == "supply_direction":
-        value = value.upper()
-        if value not in {"SALES", "PURCHASE"}:
-            raise ValueError("The supply direction must be SALES or PURCHASE.")
+def _clean_gstin(value: str) -> str:
+    value = "".join(value.upper().split())
+    if value and not GSTIN_REGEX.match(value):
+        raise ValueError("The GSTIN must be 15 characters in the standard format, e.g. 33AABCT1234D1Z1.")
     return value
+
+
+def _clean_invoice_no(value: str) -> str:
+    if not value:
+        raise ValueError("The invoice number cannot be empty.")
+    return value
+
+
+def _clean_date(value: str) -> str:
+    parsed = cast("object", parse_mixed_dates(pd.Series([value]))[0])  # may be NaN for a date nobody could read
+    if not isinstance(parsed, str):
+        raise ValueError("Enter the date as YYYY-MM-DD or DD-MM-YYYY.")
+    return parsed
+
+
+def _clean_optional_date(value: str) -> str:
+    return _clean_date(value) if value else ""
+
+
+def _clean_b2cl_answer(value: str) -> str:
+    value = value.upper()[:1]
+    if value not in {"", "Y", "N"}:
+        raise ValueError("Answer Yes or No: was the original invoice a B2CL invoice?")
+    return value
+
+
+def _clean_amount(field: str) -> Callable[[str], str]:
+    def clean(value: str) -> str:
+        return bill_amounts.money(bill_amounts.parse_amount(value, AMOUNT_LABELS[field]))
+
+    return clean
+
+
+def _clean_state_code(value: str) -> str:
+    value = value.zfill(2) if value else ""
+    if value not in VALID_STATE_CODES:
+        raise ValueError("The place of supply must be a valid 2-digit state code, e.g. 33.")
+    return value
+
+
+def _clean_direction(value: str) -> str:
+    value = value.upper()
+    if value not in {"SALES", "PURCHASE"}:
+        raise ValueError("The supply direction must be SALES or PURCHASE.")
+    return value
+
+
+CLEANERS: dict[str, Callable[[str], str]] = {
+    "counterparty_gstin": _clean_gstin,
+    "invoice_no": _clean_invoice_no,
+    "invoice_date": _clean_date,
+    "original_invoice_date": _clean_optional_date,
+    "against_b2cl": _clean_b2cl_answer,
+    "pos_state_code": _clean_state_code,
+    "hsn_sac": bill_amounts.clean_hsn,
+    "supply_direction": _clean_direction,
+    **{field: _clean_amount(field) for field in bill_amounts.AMOUNT_FIELDS},
+}
+
+
+def _clean_value(field: str, value: str) -> str:
+    """The value as it is stored, or ValueError saying what is wrong with it. Fields without a rule are only trimmed."""
+    value = value.strip()
+    cleaner = CLEANERS.get(field)
+    return cleaner(value) if cleaner else value
 
 
 def _unchanged(field: str, new: str, old: str) -> bool:

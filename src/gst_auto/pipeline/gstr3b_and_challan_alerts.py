@@ -363,15 +363,19 @@ def build_gstr3b_and_challans(period: str | None = None) -> pd.DataFrame:
     out_csv = report_paths.period_report(period, report_paths.GSTR3B, f"gstr3b_challan_summary_{period}.csv")
     summary_df.to_csv(out_csv, index=False)
 
-    print(f"\n=== STEP 9-10 GSTR-3B LIABILITY & CHALLAN SUMMARY | Period: {period} ===\n")
     disp = summary_df[["client_code", "legal_name", "outward_tax_total", "eligible_itc_total", "net_cash_challan_payable", "status"]].copy()
     disp["legal_name"] = disp["legal_name"].str[:20]
-    print(disp.to_string(index=False))
+    logger.info(
+        "=== STEP 9-10 GSTR-3B LIABILITY & CHALLAN SUMMARY | Period: %s ===\n%s", period, disp.to_string(index=False),
+    )
 
     tot_challan = round(summary_df["net_cash_challan_payable"].sum(), 2)
     due_clients = int((summary_df["net_cash_challan_payable"] > 0).sum())
-    print(f"\n[Practice Challan Totals] {due_clients} client(s) have cash payable | Total PMT-06 Cash: Rs. {tot_challan:,.2f}")
-    print(f"[Saved] Consolidated GSTR-3B & Challan sheet: {out_csv}\n")
+    logger.info(
+        "[Practice Challan Totals] %s client(s) have cash payable | Total PMT-06 Cash: Rs. %s",
+        due_clients, f"{tot_challan:,.2f}",
+    )
+    logger.info("[Saved] Consolidated GSTR-3B & Challan sheet: %s", out_csv)
     return summary_df
 
 def send_challan_approval_emails(

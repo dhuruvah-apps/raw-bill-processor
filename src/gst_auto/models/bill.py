@@ -202,7 +202,7 @@ class TaxSplit:
     igst: float = 0.0
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class PreparedEdit:
     """A validated correction, ready to be written."""
 
@@ -213,7 +213,7 @@ class PreparedEdit:
     new_hash: str
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class MoveResult:
     record_hash: str
     target_code: str

@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from typing import Any
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Setting:
     """One value that can be changed in Settings: where it is shown, what kind of value it is, its default (today's
     value) and its limits."""

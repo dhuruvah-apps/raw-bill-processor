@@ -198,7 +198,7 @@ def queue_processed_bills(period: str | None = None) -> list[Path]:
     return queued_paths
 
 
-def _print_bill(row: pd.Series[Any]) -> None:
+def _log_bill(row: pd.Series[Any]) -> None:
     fields = [
         ("Invoice", "invoice_no"),
         ("Date", "invoice_date"),
@@ -214,10 +214,7 @@ def _print_bill(row: pd.Series[Any]) -> None:
         ("CESS", "cess"),
         ("Grand Total", "grand_total"),
     ]
-    print("\n" + "-" * 72)
-    for label, column in fields:
-        print(f"{label:<14}: {row.get(column, '')}")
-    print("Items:")
+    lines = ["-" * 72, *(f"{label:<14}: {row.get(column, '')}" for label, column in fields), "Items:"]
     try:
         loaded: object = json.loads(row.get("items_json", ""))
     except (json.JSONDecodeError, TypeError):
@@ -226,7 +223,7 @@ def _print_bill(row: pd.Series[Any]) -> None:
     for item in items:
         if isinstance(item, dict):
             detail = cast("dict[str, Any]", item)
-            print(
+            lines.append(
                 "  - "
                 f"{detail.get('item_description', '')} | "
                 f"qty={detail.get('quantity', '')} | "
@@ -234,6 +231,7 @@ def _print_bill(row: pd.Series[Any]) -> None:
                 f"taxable={detail.get('taxable_value', '')} | "
                 f"GST={detail.get('tax_rate', '')}%"
             )
+    logger.info("\n".join(lines))
 
 
 def review_pending_bills(
@@ -257,14 +255,14 @@ def review_pending_bills(
         if pending.empty:
             continue
 
-        print(f"\n=== {code}_{gstin} | {period} | {len(pending)} pending ===")
+        logger.info("=== %s_%s | %s | %s pending ===", code, gstin, period, len(pending))
         for index, row in pending.iterrows():
-            _print_bill(row)
+            _log_bill(row)
             choice = input_fn("Approve [A], Reject [R], or Skip [S]: ").strip().upper()
             if choice == "S":
                 continue
             if choice not in {"A", "R"}:
-                print("[WARN] Use A, R or S.")
+                logger.warning("Use A, R or S.")
                 continue
 
             queue.at[index, "approval_status"] = "APPROVED" if choice == "A" else "REJECTED"
@@ -275,10 +273,10 @@ def review_pending_bills(
             )
             queue.to_csv(path, index=False)
             reviewed += 1
-            print(f"[{'APPROVED' if choice == 'A' else 'REJECTED'}] {row['invoice_no']}")
+            logger.info("[%s] %s", "APPROVED" if choice == "A" else "REJECTED", row["invoice_no"])
 
     if reviewed == 0:
-        print("No pending bills were reviewed.")
+        logger.info("No pending bills were reviewed.")
     return reviewed
 
 
@@ -293,12 +291,12 @@ def list_pending_bills(period: str | None = None) -> int:
         pending = queue[queue["approval_status"] == "PENDING"]
         if pending.empty:
             continue
-        print(f"\n=== {code}_{gstin} | {period} | {len(pending)} pending ===")
+        logger.info("=== %s_%s | %s | %s pending ===", code, gstin, period, len(pending))
         for _, row in pending.iterrows():
-            _print_bill(row)
+            _log_bill(row)
         pending_count += len(pending)
     if pending_count == 0:
-        print("No pending bills.")
+        logger.info("No pending bills.")
     return pending_count
 
 

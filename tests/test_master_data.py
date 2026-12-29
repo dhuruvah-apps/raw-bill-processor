@@ -181,7 +181,7 @@ def test_generated_template_has_the_columns_and_imports_as_empty(
         assert "GSTIN" in sheet["C1"].comment.text
 
     result = master_data.import_master(master_data.CLIENTS, template)
-    assert (result.added, result.updated, result.skipped) == (0, 0, [])
+    assert (result.added, result.updated, result.skipped) == (0, 0, ())
     assert not (workspace.data / "client_master.csv").exists()
 
 

@@ -396,18 +396,18 @@ def test_sync_notices_hashes_matching_pdf(tracker: Workspace) -> None:
 
 
 def test_partner_alert_dry_run_lists_escalation_tiers(
-    tracker: Workspace, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    tracker: Workspace, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     monkeypatch.setenv("PARTNER_ALERT_EMAILS", "partner@example.com")
     ft.log_portal_notice(GSTIN, "ASMT-10", "LATE1", iso(-30), due_date_str=iso(-2))
     ft.log_portal_notice(GSTIN, "ASMT-10", "SOON1", iso(-30), due_date_str=iso(1))
     ft.log_portal_notice(GSTIN, "ASMT-10", "WEEK1", iso(-30), due_date_str=iso(6))
     ft.log_portal_notice(GSTIN, "ASMT-10", "FAR1", iso(-30), due_date_str=iso(40))
-    capsys.readouterr()
+    caplog.clear()
 
     ft.send_partner_notice_sla_alerts(read_notices(tracker), dry_run=True)
 
-    out = capsys.readouterr().out
+    out = caplog.text
     assert "[DRY RUN] Would email partner alert to partner@example.com" in out
     assert "[OVERDUE]" in out and "[CRITICAL_48H]" in out and "[URGENT_7D]" in out
     assert "FAR1" not in out
@@ -416,13 +416,13 @@ def test_partner_alert_dry_run_lists_escalation_tiers(
 
 # ---------- run_step11 ----------
 
-def test_run_step11_smoke_without_alerts(tracker: Workspace, capsys: pytest.CaptureFixture[str]) -> None:
+def test_run_step11_smoke_without_alerts(tracker: Workspace, caplog: pytest.LogCaptureFixture) -> None:
     ft.log_portal_notice(GSTIN, "ASMT-10", "ZD01", iso(-30), due_date_str=iso(3))
-    capsys.readouterr()
+    caplog.clear()
 
     ft.run_step11(period="11-2026", send_alerts=False)
 
-    out = capsys.readouterr().out
+    out = caplog.text
     assert "STEP 11-N FILING & ARN TRACKER | Period: 11-2026" in out
     assert "ACTIVE PORTAL NOTICES" in out and "URGENT_(3d_left)" in out
     assert "[Saved] Filing Register" in out
@@ -431,7 +431,7 @@ def test_run_step11_smoke_without_alerts(tracker: Workspace, capsys: pytest.Capt
     assert len(reg) == 2
 
 
-def test_run_step11_annual_writes_gstr9_workbook(tracker: Workspace, capsys: pytest.CaptureFixture[str]) -> None:
+def test_run_step11_annual_writes_gstr9_workbook(tracker: Workspace, caplog: pytest.LogCaptureFixture) -> None:
     ft.run_step11(period="11-2026", run_annual=True)
 
     reg = read_register(tracker)
@@ -443,7 +443,7 @@ def test_run_step11_annual_writes_gstr9_workbook(tracker: Workspace, capsys: pyt
     assert rollup["client_code"] == "C999"
     assert rollup["returns_filed"] == 0
     assert rollup["gstr9_readiness"] == "TALLIED_FOR_GSTR9"
-    assert "ANNUAL GSTR-9" in capsys.readouterr().out
+    assert "ANNUAL GSTR-9" in caplog.text
 
 
 def test_run_step11_requires_client_master(tracker: Workspace) -> None:

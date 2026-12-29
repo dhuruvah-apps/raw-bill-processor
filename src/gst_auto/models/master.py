@@ -11,7 +11,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Dataset:
     name: str
     filename: str
@@ -28,13 +28,13 @@ class Dataset:
         return data_paths.data_file(self.filename)
 
 
-@dataclass
+@dataclass(frozen=True, slots=True)
 class ImportResult:
     dataset: str
     added: int = 0
     updated: int = 0
     unchanged: int = 0
-    skipped: list[tuple[int, str]] = field(default_factory=list[tuple[int, str]])
+    skipped: tuple[tuple[int, str], ...] = ()  # (row number, why the row was left out)
     backup: Path | None = None
 
     @property

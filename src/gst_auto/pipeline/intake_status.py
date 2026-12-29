@@ -133,26 +133,28 @@ def scan_intake_status(period: str | None = None) -> UploadStatusReport:
         for c in clients
     ])
 
-    print(f"\n=== GST INTAKE DASHBOARD | Period: {period} | Run: {datetime.now():%Y-%m-%d %H:%M} ===\n")
     if report_df.empty:
-        print("No clients found in client_master.csv.")
+        logger.info("=== GST INTAKE DASHBOARD | Period: %s | Run: %s ===", period, f"{datetime.now():%Y-%m-%d %H:%M}")
+        logger.warning("No clients found in client_master.csv.")
         return UploadStatusReport(period, [], None)
 
-    print(report_df.to_string(index=False))
-
     summary = report_df["Status"].value_counts().to_dict()
-    print("\n--- Summary ---")
-    for k, v in summary.items():
-        print(f"  {k}: {v} client(s)")
+    counts = "\n".join(f"  {k}: {v} client(s)" for k, v in summary.items())
+    logger.info(
+        "=== GST INTAKE DASHBOARD | Period: %s | Run: %s ===\n%s\n\n--- Summary ---\n%s",
+        period, f"{datetime.now():%Y-%m-%d %H:%M}", report_df.to_string(index=False), counts,
+    )
 
     out_csv = report_paths.period_report(period, report_paths.INTAKE, f"pending_reminders_{period}.csv")
     if pending_reminders:
         pd.DataFrame(pending_reminders).to_csv(out_csv, index=False)
-        print(f"\n[Action Needed] {len(pending_reminders)} client(s) have 0 uploads.")
-        print(f"Saved follow-up list with reminder messages to: {out_csv}\n")
+        logger.warning(
+            "[Action Needed] %s client(s) have 0 uploads. Saved follow-up list with reminder messages to: %s",
+            len(pending_reminders), out_csv,
+        )
     else:
         clear_report_csv(out_csv)
-        print("\n[All Clear] Every client has uploaded files for this period.\n")
+        logger.info("[All Clear] Every client has uploaded files for this period.")
     return UploadStatusReport(period, clients, out_csv if pending_reminders else None)
 
 

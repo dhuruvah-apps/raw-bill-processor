@@ -10,7 +10,7 @@ if TYPE_CHECKING:
     from gst_auto.models.gstr1 import SeriesRange
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ClientHygiene:
     code: str
     name: str
@@ -21,7 +21,7 @@ class ClientHygiene:
     status: str
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class HygieneReport:
     period: str
     clients: list[ClientHygiene]
@@ -40,7 +40,7 @@ class HygieneReport:
         return sum(client.sales_ok + client.purchases_ok + client.flagged for client in self.clients)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ClientUpload:
     code: str
     name: str
@@ -53,14 +53,14 @@ class ClientUpload:
     email: str
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class UploadStatusReport:
     period: str
     clients: list[ClientUpload]
     reminders_file: Path | None  # the follow-up list for clients with no uploads, when there is one
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class NoticeAlert:
     """An open notice that has reached an SLA threshold and has not been emailed about at that level yet."""
 
@@ -77,7 +77,7 @@ class NoticeAlert:
     remarks: str
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class FilingRow:
     """One return of one client for the period, as the filing register records it."""
 
@@ -93,7 +93,7 @@ class FilingRow:
     late_fee: float
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class NoticeRow:
     ref_id: str
     client_code: str
@@ -112,7 +112,7 @@ class NoticeRow:
         return self.status != "REPLIED_CLOSED"
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class NewNotice:
     """A notice as entered by the operator, before it is added to the register."""
 
@@ -126,14 +126,14 @@ class NewNotice:
     remarks: str
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ClientChoice:
     code: str
     name: str
     gstin: str
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class TrackerSnapshot:
     period: str
     fy: str
@@ -143,7 +143,7 @@ class TrackerSnapshot:
     registers_folder: Path  # where the filing and notices registers are kept
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ReviewCounts:
     """Where a client's bills for a period stand in the operator's review."""
 
@@ -152,7 +152,7 @@ class ReviewCounts:
     rejected: int
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ClientOverview:
     """One client's row in the practice overview: where the period stands and what to do next."""
 
@@ -172,7 +172,7 @@ class ClientOverview:
     folder: Path  # the client's folder for the period
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class PracticeOverview:
     period: str
     fy: str
@@ -190,7 +190,7 @@ class PracticeOverview:
         return sum(client.gstr3b.startswith("FILED") for client in self.clients)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Gstr1Client:
     """One client's GSTR-1 for a period: whether it can be prepared, and what the frozen snapshot holds."""
 
@@ -230,7 +230,7 @@ class Gstr1Client:
         return round(self.igst + self.cgst + self.sgst + self.cess, 2)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Gstr1Overview:
     period: str
     fy: str

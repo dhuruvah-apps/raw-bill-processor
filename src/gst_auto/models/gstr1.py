@@ -4,7 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Gstr1Line:
     """One rate of a document: the amounts reported under one GST rate, and what Table 12 needs about the goods."""
 
@@ -20,7 +20,7 @@ class Gstr1Line:
     assumed: bool  # the quantity or the unit was not on the bill and was filled in
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Gstr1Doc:
     """An invoice, credit note or debit note as it goes into the return."""
 
@@ -36,7 +36,7 @@ class Gstr1Doc:
     against: str = ""  # a note to an unregistered buyer: "Y" when the original was a B2CL invoice, "N" when not, "" unknown
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class HsnRules:
     """What the HSN/SAC codes of a client's sales must satisfy in Table 12 (see ``core/hsn_rules``)."""
 
@@ -46,7 +46,7 @@ class HsnRules:
     b2c_optional: bool = False  # sales to unregistered buyers may have no HSN (clients up to Rs 5 crore)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class IffFile:
     """An IFF (invoice furnishing facility) file as filed on the portal: what it says it holds."""
 
@@ -57,7 +57,7 @@ class IffFile:
     notes: int
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class SeriesRange:
     """A series of document numbers (such as INV/26-27/001 to INV/26-27/010) as Table 13 reports it."""
 

@@ -215,7 +215,7 @@ def purchase_row(invoice_no: str = "PUR-1", **overrides: str | float) -> dict[st
 
 
 def test_all_clear_splits_sales_and_purchases(
-        hy: ModuleType, workspace: Workspace, capsys: pytest.CaptureFixture[str]) -> None:
+        hy: ModuleType, workspace: Workspace, caplog: pytest.LogCaptureFixture) -> None:
     client = Client(workspace)
     client.write_canonical(canon_row("S-1"), purchase_row("P-1"))
 
@@ -227,13 +227,13 @@ def test_all_clear_splits_sales_and_purchases(
     assert "hygiene_errors" not in client.passed().columns
     assert not (client.exc / "hygiene_exceptions.csv").exists()
     assert not consolidated(workspace).exists()
-    out = capsys.readouterr().out
+    out = caplog.text
     assert "READY_FOR_STEP4" in out
     assert "[All Clear] Zero hygiene violations" in out
 
 
 def test_flagged_rows_are_split_and_reported(
-        hy: ModuleType, workspace: Workspace, capsys: pytest.CaptureFixture[str]) -> None:
+        hy: ModuleType, workspace: Workspace, caplog: pytest.LogCaptureFixture) -> None:
     client = Client(workspace)
     client.write_canonical(canon_row("GOOD"), canon_row("BAD", invoice_date="2026-12-15"))
 
@@ -250,13 +250,13 @@ def test_flagged_rows_are_split_and_reported(
     assert master["legal_name"].tolist() == ["Demo Engineering Pvt Ltd"]
     assert master["invoice_no"].tolist() == ["BAD"]
 
-    out = capsys.readouterr().out
+    out = caplog.text
     assert "HYGIENE_REVIEW" in out
     assert "[Action Needed]" in out
 
 
 def test_exceptions_are_deleted_once_data_is_fixed(
-        hy: ModuleType, workspace: Workspace, capsys: pytest.CaptureFixture[str]) -> None:
+        hy: ModuleType, workspace: Workspace, caplog: pytest.LogCaptureFixture) -> None:
     client = Client(workspace)
     client.write_canonical(canon_row("BAD", invoice_date="2026-12-15"))
     hy.run_hygiene_for_period(PERIOD)
@@ -269,11 +269,11 @@ def test_exceptions_are_deleted_once_data_is_fixed(
     assert not (client.exc / "hygiene_exceptions.csv").exists()
     assert not consolidated(workspace).exists()
     assert client.passed()["invoice_no"].tolist() == ["BAD"]
-    assert "[All Clear]" in capsys.readouterr().out
+    assert "[All Clear]" in caplog.text
 
 
 def test_stale_exceptions_removed_when_canonical_disappears(
-        hy: ModuleType, workspace: Workspace, capsys: pytest.CaptureFixture[str]) -> None:
+        hy: ModuleType, workspace: Workspace, caplog: pytest.LogCaptureFixture) -> None:
     client = Client(workspace)
     client.write_canonical(canon_row("BAD", invoice_date="2026-12-15"))
     hy.run_hygiene_for_period(PERIOD)
@@ -284,11 +284,11 @@ def test_stale_exceptions_removed_when_canonical_disappears(
 
     assert not (client.exc / "hygiene_exceptions.csv").exists()
     assert not consolidated(workspace).exists()
-    assert "NO_DATA" in capsys.readouterr().out
+    assert "NO_DATA" in caplog.text
 
 
 def test_empty_canonical_clears_stale_exceptions(
-        hy: ModuleType, workspace: Workspace, capsys: pytest.CaptureFixture[str]) -> None:
+        hy: ModuleType, workspace: Workspace, caplog: pytest.LogCaptureFixture) -> None:
     client = Client(workspace)
     client.exc.mkdir(exist_ok=True)
     (client.exc / "hygiene_exceptions.csv").write_text("stale\n1\n", encoding="utf-8")
@@ -297,7 +297,7 @@ def test_empty_canonical_clears_stale_exceptions(
     hy.run_hygiene_for_period(PERIOD)
 
     assert not (client.exc / "hygiene_exceptions.csv").exists()
-    assert "EMPTY_FILE" in capsys.readouterr().out
+    assert "EMPTY_FILE" in caplog.text
 
 
 def test_consolidated_report_lists_only_flagged_clients(hy: ModuleType, workspace: Workspace) -> None:

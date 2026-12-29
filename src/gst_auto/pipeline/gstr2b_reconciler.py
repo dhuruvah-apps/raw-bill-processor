@@ -1,5 +1,6 @@
 import csv
 import json
+import logging
 import re
 import sys
 from pathlib import Path
@@ -14,6 +15,7 @@ from gst_auto.core.periods import financial_year
 from gst_auto.core.workspace import CLIENTS_DIR
 
 BASE_DIR = CLIENTS_DIR
+logger = logging.getLogger(__name__)
 MASTER_CSV = data_paths.data_file("client_master.csv")
 GSTR2B_ISSUE = "gstr2b_recon_issue"
 
@@ -513,8 +515,8 @@ def run_step6_reconciliation(period: str | None = None) -> None:
             )
         )
 
-    print(f"\n=== STEP 6-7 GSTR-2B & IMS RECONCILIATION REPORT | Period: {period} ===\n")
-    print(pd.DataFrame(dashboard_rows).to_string(index=False))
+    dashboard = pd.DataFrame(dashboard_rows).to_string(index=False)
+    logger.info("=== STEP 6-7 GSTR-2B & IMS RECONCILIATION REPORT | Period: %s ===\n%s", period, dashboard)
 
     consolidated_df = pd.DataFrame(consolidated_rows)
     summary_csv_path = report_paths.period_report(period, report_paths.GSTR2B, f"gstr2b_consolidated_summary_{period}.csv")
@@ -524,20 +526,20 @@ def run_step6_reconciliation(period: str | None = None) -> None:
     tot_2b = round(consolidated_df["gstr2b_itc"].sum(), 2)
     tot_elig = round(consolidated_df["eligible_3b_itc"].sum(), 2)
     tot_held = round(consolidated_df["held_itc_at_risk"].sum(), 2)
-    print(
-        f"\n[Practice ITC Totals] Books: Rs. {tot_books:,.2f} | GSTR-2B: Rs. {tot_2b:,.2f} | "
-        f"Eligible 3B: Rs. {tot_elig:,.2f} | Held ITC: Rs. {tot_held:,.2f}"
+    logger.info(
+        "[Practice ITC Totals] Books: Rs. %s | GSTR-2B: Rs. %s | Eligible 3B: Rs. %s | Held ITC: Rs. %s",
+        f"{tot_books:,.2f}", f"{tot_2b:,.2f}", f"{tot_elig:,.2f}", f"{tot_held:,.2f}",
     )
-    print(f"[Saved] Consolidated 20-client 2B summary exported to: {summary_csv_path}")
+    logger.info("[Saved] Consolidated 20-client 2B summary exported to: %s", summary_csv_path)
 
     if vendor_followups:
         followup_csv = report_paths.period_report(period, report_paths.GSTR2B, f"vendor_itc_followup_{period}.csv")
         all_issues_df = pd.concat(vendor_followups, ignore_index=True)
         all_issues_df.to_csv(followup_csv, index=False)
-        print(f"[Vendor Follow-Up] {len(all_issues_df)} mismatched/missing vendor invoices -> {followup_csv}\n")
+        logger.warning("[Vendor Follow-Up] %s mismatched/missing vendor invoices -> %s", len(all_issues_df), followup_csv)
     else:
         clear_report_csv(report_paths.period_report(period, report_paths.GSTR2B, f"vendor_itc_followup_{period}.csv"))
-        print("[All Clear] Zero vendor mismatches across all reconciled clients!\n")
+        logger.info("[All Clear] Zero vendor mismatches across all reconciled clients!")
 
 def main() -> None:
     setup_logging()

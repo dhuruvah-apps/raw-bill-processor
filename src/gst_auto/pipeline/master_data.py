@@ -210,24 +210,25 @@ def import_master(dataset: Dataset, source: Path) -> ImportResult:
         row.get("client_code", "").upper(): key for key, row in by_key.items() if row.get("client_code")
     }
 
-    result = ImportResult(dataset=dataset.name)
+    added = updated = unchanged = 0
+    skipped: list[tuple[int, str]] = []
     seen_rows: dict[str, int] = {}
     for row_number, row in enumerate(imported, start=2):
         try:
             cleaned = dataset.clean(row)
         except ValueError as exc:
-            result.skipped.append((row_number, str(exc)))
+            skipped.append((row_number, str(exc)))
             continue
 
         key = cleaned[dataset.key]
         if key in seen_rows:
-            result.skipped.append((row_number, f"duplicate of row {seen_rows[key]} ({key})"))
+            skipped.append((row_number, f"duplicate of row {seen_rows[key]} ({key})"))
             continue
         seen_rows[key] = row_number
 
         code = cleaned.get("client_code", "")
         if code and code_owner.get(code, key) != key:
-            result.skipped.append((row_number, f"client_code {code} is already used by {code_owner[code]}"))
+            skipped.append((row_number, f"client_code {code} is already used by {code_owner[code]}"))
             continue
 
         record = by_key.get(key)
@@ -235,20 +236,19 @@ def import_master(dataset: Dataset, source: Path) -> ImportResult:
             record = {**dataset.defaults, **{k: v for k, v in cleaned.items() if v}}
             by_key[key] = record
             existing.append(record)
-            result.added += 1
+            added += 1
         else:
             updates = {k: v for k, v in cleaned.items() if v and record.get(k, "") != v}
             if updates:
                 record.update(updates)
-                result.updated += 1
+                updated += 1
             else:
-                result.unchanged += 1
+                unchanged += 1
         if code:
             code_owner[code] = key
 
-    if result.changed:
-        result.backup = _save_all(dataset, existing_fields, existing)
-    return result
+    backup = _save_all(dataset, existing_fields, existing) if added or updated else None
+    return ImportResult(dataset.name, added, updated, unchanged, tuple(skipped), backup)
 
 
 def _save_all(dataset: Dataset, existing_fields: list[str], rows: list[dict[str, str]]) -> Path | None:

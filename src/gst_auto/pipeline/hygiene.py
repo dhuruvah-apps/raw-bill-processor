@@ -1,5 +1,6 @@
 import calendar
 import csv
+import logging
 import re
 import sys
 from datetime import date, datetime
@@ -25,6 +26,7 @@ from gst_auto.models import ClientHygiene, HsnRules, HygieneReport
 from gst_auto.pipeline.bill_review import approved_bill_hashes
 
 BASE_DIR = CLIENTS_DIR
+logger = logging.getLogger(__name__)
 MASTER_CSV = data_paths.data_file("client_master.csv")
 
 # How a client's period ended up
@@ -214,16 +216,15 @@ def run_hygiene_for_period(period: str | None = None, *, approved_only: bool = F
         }
         for r in results
     ])
-    print(f"\n=== STEP 3 HYGIENE REPORT (SALES vs PURCHASE) | Period: {period} ===\n")
-    print(summary.to_string(index=False))
+    logger.info("=== STEP 3 HYGIENE REPORT (SALES vs PURCHASE) | Period: %s ===\n%s", period, summary.to_string(index=False))
 
     master_exc_path = report_paths.period_report(period, report_paths.HYGIENE, f"all_hygiene_exceptions_{period}.csv")
     if consolidated_exceptions:
         pd.concat(consolidated_exceptions, ignore_index=True).to_csv(master_exc_path, index=False)
-        print(f"\n[Action Needed] Consolidated hygiene exceptions saved to: {master_exc_path}\n")
+        logger.warning("[Action Needed] Consolidated hygiene exceptions saved to: %s", master_exc_path)
     else:
         master_exc_path.unlink(missing_ok=True)
-        print("\n[All Clear] Zero hygiene violations across all processed clients!\n")
+        logger.info("[All Clear] Zero hygiene violations across all processed clients!")
     return HygieneReport(period, results, master_exc_path if consolidated_exceptions else None)
 
 def main() -> None:

@@ -509,8 +509,7 @@ def send_partner_notice_sla_alerts(notices_df: pd.DataFrame, dry_run: bool = Fal
     )
 
     if dry_run:
-        print(f"[DRY RUN] Would email partner alert to {', '.join(recipients)} | Subject: {subject}")
-        print(body)
+        logger.info("[DRY RUN] Would email partner alert to %s | Subject: %s\n%s", ", ".join(recipients), subject, body)
         return len(to_escalate)
 
     msg = EmailMessage()
@@ -797,36 +796,43 @@ def run_step11(
 
     p_view = reg_df[reg_df["period"] == period].copy()
     p_view["legal_name"] = p_view["legal_name"].str[:18]
-    print(f"\n=== STEP 11-N FILING & ARN TRACKER | Period: {period} ===\n")
-    print(
+    logger.info(
+        "=== STEP 11-N FILING & ARN TRACKER | Period: %s ===\n%s",
+        period,
         p_view[["client_code", "legal_name", "return_type", "due_date", "filing_status", "arn", "late_fee_rs", "interest_rs"]]
-        .to_string(index=False)
+        .to_string(index=False),
     )
 
     if not notices_df.empty:
         open_n = notices_df[notices_df["sla_status"] != "REPLIED_CLOSED"].copy()
-        print(f"\n=== ACTIVE PORTAL NOTICES / DRC-01 / ASMT-10 ({len(open_n)} Open) ===\n")
         if not open_n.empty:
             open_n["legal_name"] = open_n["legal_name"].str[:18]
-            print(
+            logger.info(
+                "=== ACTIVE PORTAL NOTICES / DRC-01 / ASMT-10 (%s Open) ===\n%s",
+                len(open_n),
                 open_n[["client_code", "legal_name", "form_type", "notice_ref_id", "reply_due_date", "sla_status", "demand_amount_rs"]]
-                .to_string(index=False)
+                .to_string(index=False),
             )
         else:
-            print("All logged portal notices are closed with reply ARNs.")
+            logger.info("=== ACTIVE PORTAL NOTICES / DRC-01 / ASMT-10 (0 Open) ===\nAll logged portal notices are closed with reply ARNs.")
 
     if send_alerts or dry_run:
         send_partner_notice_sla_alerts(notices_df, dry_run=dry_run, fy=fy)
 
     if run_annual:
         annual_df, xlsx_out = generate_annual_gstr9_audit(clients, reg_df, notices_df, fy)
-        print(f"\n=== ANNUAL GSTR-9 / 9C BOOKS-VS-FILED SUMMARY ({fy}) ===\n")
         disp = annual_df[["client_code", "legal_name", "returns_filed", "open_notices", "outward_variance_9c", "itc_variance_9c", "gstr9_readiness"]].copy()
         disp["legal_name"] = disp["legal_name"].str[:18]
-        print(disp.to_string(index=False))
-        print(f"\n[Saved] Annual GSTR-9/9C Audit Workbook: {xlsx_out}\n")
+        logger.info(
+            "=== ANNUAL GSTR-9 / 9C BOOKS-VS-FILED SUMMARY (%s) ===\n%s\n\n[Saved] Annual GSTR-9/9C Audit Workbook: %s",
+            fy, disp.to_string(index=False), xlsx_out,
+        )
     else:
-        print(f"\n[Saved] Filing Register: {report_paths.annual_report(fy, f'filing_register_{fy}.csv')} | Notices Register: {report_paths.annual_report(fy, f'gst_notices_register_{fy}.csv')}\n")
+        logger.info(
+            "[Saved] Filing Register: %s | Notices Register: %s",
+            report_paths.annual_report(fy, f"filing_register_{fy}.csv"),
+            report_paths.annual_report(fy, f"gst_notices_register_{fy}.csv"),
+        )
 
 def main() -> None:
     setup_logging()
