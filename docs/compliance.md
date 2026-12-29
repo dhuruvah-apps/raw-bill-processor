@@ -205,10 +205,13 @@ month's tax, due the 25th):
   does not know the tax payable, so check it yourself; record the acknowledgement or challan number when you use them.
 
 When a client files, select the row and choose **Record Filing...**, then enter the ARN from the portal
-acknowledgement and the date it was filed (not a future date). The late fee is worked out from the due date and
-the filing date (Rs. 50 a day, Rs. 20 for a nil return, up to Rs. 5,000, or Rs. 500 when nil). This does not
-yet depend on the client's turnover. Interest is not
-shown, because it depends on the tax payable, which this app does not work out.
+acknowledgement and the date it was filed (not a future date). The **late fee** is worked out from the due date and
+the filing date: Rs 50 a day (Rs 20 for a nil return), up to a cap that depends on the client's **turnover band**
+(Rs 500 for a nil return; Rs 2,000 up to Rs 1.5 crore; Rs 5,000 from Rs 1.5 to 5 crore; Rs 10,000 above Rs 5 crore;
+Rs 5,000 while no band is set). Hover over the **Late fee** heading for a reminder that what the portal actually
+collects can differ, and over a GSTR-1 fee for a note that the portal may not ask for it at filing, unlike GSTR-3B.
+**Interest** (18% a year on the net cash tax payable) is worked out only for a GSTR-3B that is not nil; a GSTR-1 or a
+nil return carries none. Please have your CA confirm the caps and the GSTR-1 note.
 
 **Notices tab.** Notices received on the GST portal (ASMT-10, DRC-01, DRC-01A, REG-17, RFD-08, summons and others):
 

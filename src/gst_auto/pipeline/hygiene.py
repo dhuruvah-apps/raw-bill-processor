@@ -2,19 +2,26 @@ import calendar
 import csv
 import re
 import sys
-from collections.abc import Sequence
 from datetime import date, datetime
 from pathlib import Path
 
 import pandas as pd
 
-from gst_auto.core import data_paths, hsn_rules, report_paths, turnover
+from gst_auto.core import data_paths, report_paths, turnover
 from gst_auto.core.gstin import VALID_GST_RATES, VALID_STATE_CODES, verify_gstin_checksum
-from gst_auto.core.hsn_rules import EIGHT_DIGIT_CSV, hsn_problem
+from gst_auto.core.hsn_rules import (
+    EIGHT_DIGIT_CSV,
+    HSN_MASTER_JSON,
+    NO_HSN_RULES,
+    SAC_MASTER_JSON,
+    hsn_problem,
+    may_have_no_hsn,
+    rules_for_band,
+)
 from gst_auto.core.log_config import setup_logging
 from gst_auto.core.periods import financial_year
 from gst_auto.core.workspace import CLIENTS_DIR
-from gst_auto.models import ClientHygiene, HygieneReport
+from gst_auto.models import ClientHygiene, HsnRules, HygieneReport
 from gst_auto.pipeline.bill_review import approved_bill_hashes
 
 BASE_DIR = CLIENTS_DIR
@@ -34,9 +41,7 @@ def period_end_date(period: str) -> date:
     m, y = int(month_str), int(year_str)
     return date(y, m, calendar.monthrange(y, m)[1])
 
-def run_row_hygiene(
-    row: pd.Series, max_inv_date: date, min_hsn_digits: int | None = None, eight_digit_prefixes: Sequence[str] = (),
-) -> str:
+def run_row_hygiene(row: pd.Series, max_inv_date: date, rules: HsnRules = NO_HSN_RULES) -> str:
     errors: list[str] = []
 
     direction = str(row.get("supply_direction", "")).strip().upper()
@@ -85,9 +90,11 @@ def run_row_hygiene(
             if igst <= 0:
                 errors.append(f"INTER_STATE_MISSING_IGST(origin={origin_state},pos={pos})")
 
+    unregistered_sale = direction == "SALES" and cp_gstin in {"", "NAN"}
     if len(hsn) not in {4, 6, 8}:
-        errors.append(f"INVALID_HSN_LENGTH('{row.get('hsn_sac', '')}')")
-    elif direction == "SALES" and (rule := hsn_problem(hsn, min_hsn_digits, eight_digit_prefixes)):
+        if not (hsn == "" and unregistered_sale and may_have_no_hsn(rules, registered_buyer=False)):
+            errors.append(f"INVALID_HSN_LENGTH('{row.get('hsn_sac', '')}')")
+    elif direction == "SALES" and (rule := hsn_problem(hsn, rules)):
         errors.append(f"HSN_RULE({rule})")
 
     if taxable > 0 and total_tax > 0:
@@ -131,13 +138,14 @@ def run_hygiene_for_period(period: str = DEFAULT_PERIOD, *, approved_only: bool 
 
     with open(MASTER_CSV, encoding="utf-8-sig") as f:
         clients = list(csv.DictReader(f))
-    eight_digit = hsn_rules.load_eight_digit_prefixes(EIGHT_DIGIT_CSV)
 
     for client in clients:
         code = client.get("client_code", "").strip().upper()
         name = client.get("legal_name", "").strip()
         gstin = client.get("gstin", "").strip().upper()
-        min_digits = turnover.min_hsn_digits(turnover.stored_band(client.get("turnover_band", "")))
+        rules = rules_for_band(
+            turnover.stored_band(client.get("turnover_band", "")), EIGHT_DIGIT_CSV, HSN_MASTER_JSON, SAC_MASTER_JSON,
+        )
 
         period_dir = BASE_DIR / f"{code}_{gstin}" / financial_year(period) / period
         proc_dir = period_dir / "02_Processed"
@@ -171,7 +179,7 @@ def run_hygiene_for_period(period: str = DEFAULT_PERIOD, *, approved_only: bool 
         for col in ["taxable_value", "cgst", "sgst", "igst", "cess", "grand_total"]:
             df[col] = pd.to_numeric(df[col] if col in df.columns else pd.Series(0, index=df.index), errors="coerce").fillna(0.0)
 
-        df["hygiene_errors"] = df.apply(run_row_hygiene, axis=1, args=(max_inv_date, min_digits, eight_digit))
+        df["hygiene_errors"] = df.apply(run_row_hygiene, axis=1, args=(max_inv_date, rules))
 
         passed_df = df[df["hygiene_errors"] == ""].drop(columns=["hygiene_errors"])
         flagged_df = df[df["hygiene_errors"] != ""].copy()

@@ -8,6 +8,7 @@ import pandas as pd
 import pytest
 
 from gst_auto.core.gstin import verify_gstin_checksum
+from gst_auto.models import HsnRules
 from gst_auto.pipeline import hygiene
 from tests.sample_clients import Workspace
 
@@ -42,19 +43,42 @@ def hygiene_of(**overrides: str | float) -> str:
 
 
 def test_a_sale_must_have_the_hsn_digits_the_clients_turnover_needs() -> None:
-    def errors(minimum: int | None, prefixes: tuple[str, ...] = (), **overrides: str | float) -> list[str]:
+    def errors(rules: HsnRules, **overrides: str | float) -> list[str]:
         row = pd.Series(canon_row(**overrides))
-        found = hygiene.run_row_hygiene(row, MAX_DATE, minimum, prefixes)
+        found = hygiene.run_row_hygiene(row, MAX_DATE, rules)
         return found.split("; ") if found else []
 
-    assert errors(4) == [] and errors(None) == []
-    assert errors(6)[0].startswith("HSN_RULE(the HSN/SAC code 8471 has 4 digits, but this client's turnover needs at least 6)")
-    assert errors(6, hsn_sac="847130") == [] and errors(6, hsn_sac="84713010") == []
-    assert errors(4, ("2710",), hsn_sac="271012")[0].startswith("HSN_RULE(the HSN code 271012 must have 8 digits")
+    four, six = HsnRules(min_digits=4), HsnRules(min_digits=6)
+    assert errors(four) == [] and errors(HsnRules()) == []
+    assert errors(six)[0].startswith("HSN_RULE(the HSN/SAC code 8471 has 4 digits, but this client's turnover needs at least 6)")
+    assert errors(six, hsn_sac="847130") == [] and errors(six, hsn_sac="84713010") == []
+    assert errors(HsnRules(eight_digit_prefixes=("2710",)), hsn_sac="271012")[0].startswith("HSN_RULE(the HSN code 271012 must have 8 digits")
     # purchases are not reported in Table 12, so only the usual 4, 6 or 8 digits apply to them
-    assert errors(6, supply_direction="PURCHASE", counterparty_gstin=CLIENT_GSTIN, pos_state_code="33",
+    assert errors(six, supply_direction="PURCHASE", counterparty_gstin=CLIENT_GSTIN, pos_state_code="33",
                   cgst=90.0, sgst=90.0, igst=0.0) == []
-    assert errors(6, hsn_sac="12345")[0].startswith("INVALID_HSN_LENGTH")  # a wrong length is reported once
+    assert errors(six, hsn_sac="12345")[0].startswith("INVALID_HSN_LENGTH")  # a wrong length is reported once
+
+
+def test_a_sale_to_an_unregistered_buyer_may_have_no_hsn_when_the_client_may_leave_it_out() -> None:
+    def errors(rules: HsnRules, **overrides: str | float) -> list[str]:
+        found = hygiene.run_row_hygiene(pd.Series(canon_row(**overrides)), MAX_DATE, rules)
+        return found.split("; ") if found else []
+
+    optional = HsnRules(min_digits=4, b2c_optional=True)
+    unregistered = {"counterparty_gstin": "", "hsn_sac": ""}
+    assert errors(optional, **unregistered) == []
+    assert errors(optional, hsn_sac="")[0].startswith("INVALID_HSN_LENGTH")  # a registered buyer still needs one
+    assert errors(HsnRules(min_digits=6), **unregistered)[0].startswith("INVALID_HSN_LENGTH")  # above 5 crore
+    assert errors(optional, counterparty_gstin="", hsn_sac="12")[0].startswith("INVALID_HSN_LENGTH")  # a wrong code is not "none"
+    assert errors(optional, supply_direction="PURCHASE", counterparty_gstin="", hsn_sac="")[0] != ""  # purchases are never relaxed
+
+
+def test_a_sale_with_a_code_the_portal_does_not_list_is_flagged() -> None:
+    rules = HsnRules(known_codes=frozenset({"8471", "847130"}))
+    found = hygiene.run_row_hygiene(pd.Series(canon_row(hsn_sac="8472")), MAX_DATE, rules)
+
+    assert found == "HSN_RULE(the code 8472 is not on the GST portal's HSN/SAC list)"
+    assert hygiene.run_row_hygiene(pd.Series(canon_row(hsn_sac="847130")), MAX_DATE, rules) == ""
 
 
 # ---------- verify_gstin_checksum ----------

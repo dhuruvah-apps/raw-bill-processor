@@ -6,7 +6,7 @@ import json
 import pandas as pd
 import pytest
 
-from gst_auto.models import Gstr1Doc, Gstr1Line
+from gst_auto.models import Gstr1Doc, Gstr1Line, HsnRules
 from gst_auto.pipeline import gstr1_payload as gp
 
 CLIENT = "33AABCU9603R1ZM"  # state 33
@@ -346,19 +346,44 @@ def test_bills_dated_before_the_period_are_counted() -> None:
 
 # ---------- HSN digits by turnover ----------
 def test_the_hsn_digits_the_turnover_needs_are_enforced_in_the_return_itself() -> None:
-    def build_with(minimum: int | None, prefixes: tuple[str, ...] = (), **overrides: object) -> None:
-        gp.build_gstr1_payload(
-            CLIENT, PERIOD, pd.DataFrame([row("INV/26-27/001", **overrides)], columns=COLUMNS), min_hsn_digits=minimum,
-            eight_digit_prefixes=prefixes,
-        )
+    def build_with(rules: HsnRules, **overrides: object) -> None:
+        gp.build_gstr1_payload(CLIENT, PERIOD, pd.DataFrame([row("INV/26-27/001", **overrides)], columns=COLUMNS), rules=rules)
 
-    build_with(4, hsn_sac="8471", items_json=items_json(item(hsn="8471")))
-    build_with(6, hsn_sac="847130")
+    short = {"hsn_sac": "8471", "items_json": items_json(item(hsn="8471"))}
+    build_with(HsnRules(min_digits=4), **short)
+    build_with(HsnRules(min_digits=6), hsn_sac="847130")
     with pytest.raises(gp.SalesDataError, match=r"INV/26-27/001: the HSN/SAC code 8471 has 4 digits, but this client's turnover needs at least 6"):
-        build_with(6, hsn_sac="8471", items_json=items_json(item(hsn="8471")))
+        build_with(HsnRules(min_digits=6), **short)
     with pytest.raises(gp.SalesDataError, match="must have 8 digits"):
-        build_with(4, ("8471",), hsn_sac="847130")
-    build_with(None, hsn_sac="8471", items_json=items_json(item(hsn="8471")))  # no band: the usual 4, 6 or 8 digits
+        build_with(HsnRules(min_digits=4, eight_digit_prefixes=("8471",)), hsn_sac="847130")
+    build_with(HsnRules(), **short)  # no band: the usual 4, 6 or 8 digits
+    with pytest.raises(gp.SalesDataError, match="not on the GST portal's HSN/SAC list"):
+        build_with(HsnRules(known_codes=frozenset({"847130"})), **short)
+    build_with(HsnRules(known_codes=frozenset({"847130", "8471"})), **short)
+
+
+def test_a_sale_to_an_unregistered_buyer_may_have_no_hsn_for_a_client_up_to_five_crore() -> None:
+    nohsn = items_json(item(hsn=""))
+    sale = intra("B-1", hsn_sac="", items_json=nohsn)  # unregistered buyer, no HSN anywhere
+    registered = row("B-2", hsn_sac="", items_json=nohsn)
+
+    payload, totals = gp.build_gstr1_payload(CLIENT, PERIOD, pd.DataFrame([sale], columns=COLUMNS), rules=HsnRules(b2c_optional=True))
+
+    assert payload["hsn"] == {}  # nothing to put in Table 12
+    assert payload["b2cs"][0]["txval"] == 1000.0  # but the sale is reported
+    assert (totals["net_taxable"], totals["net_cgst"], totals["hsn_rows"]) == (1000.0, 90.0, 0)
+    with pytest.raises(gp.SalesDataError, match="must have 4, 6 or 8 digits"):  # clients above 5 crore: no relaxation
+        gp.build_gstr1_payload(CLIENT, PERIOD, pd.DataFrame([sale], columns=COLUMNS), rules=HsnRules())
+    with pytest.raises(gp.SalesDataError, match="B-2: the HSN/SAC code '' must have 4, 6 or 8 digits"):  # a registered buyer
+        gp.build_gstr1_payload(CLIENT, PERIOD, pd.DataFrame([registered], columns=COLUMNS), rules=HsnRules(b2c_optional=True))
+
+
+def test_a_sale_with_an_hsn_is_still_in_table_12_when_the_hsn_is_optional() -> None:
+    sale = intra("B-1", hsn_sac="1905", items_json=items_json(item(hsn="1905", rate=5, taxable=1000.0)), cgst=25.0, sgst=25.0, grand_total=1050.0)
+
+    payload, _ = gp.build_gstr1_payload(CLIENT, PERIOD, pd.DataFrame([sale], columns=COLUMNS), rules=HsnRules(b2c_optional=True))
+
+    assert [r["hsn_sc"] for r in payload["hsn"]["hsn_b2c"]] == ["1905"]
 
 
 # ---------- document numbers and what is refused ----------

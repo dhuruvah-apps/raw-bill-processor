@@ -300,6 +300,14 @@ class FilingTrackerDialog(QDialog):
             ],
             [OVERDUE_COLOR if f.status == "OVERDUE" else None for f in filings],
         )
+        late_column = RETURN_COLUMNS.index("ft_late_fee")
+        header = self.returns_table.horizontalHeaderItem(late_column)
+        if header is not None:
+            header.setToolTip(text("ft_late_fee_tip", language))
+        for row, f in enumerate(filings):
+            cell = self.returns_table.item(row, late_column)
+            if cell is not None and f.return_type == "GSTR1":
+                cell.setToolTip(text("ft_late_fee_gstr1_tip", language))
         self._put(
             self.notices_table,
             [

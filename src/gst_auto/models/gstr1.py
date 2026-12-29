@@ -37,6 +37,16 @@ class Gstr1Doc:
 
 
 @dataclass(frozen=True)
+class HsnRules:
+    """What the HSN/SAC codes of a client's sales must satisfy in Table 12 (see ``core/hsn_rules``)."""
+
+    min_digits: int | None = None  # the fewest digits for the client's turnover band; None while no band is set
+    eight_digit_prefixes: tuple[str, ...] = ()  # codes starting with these must have eight digits
+    known_codes: frozenset[str] | None = None  # the portal's HSN and SAC lists; None when they are not installed
+    b2c_optional: bool = False  # sales to unregistered buyers may have no HSN (clients up to Rs 5 crore)
+
+
+@dataclass(frozen=True)
 class SeriesRange:
     """A series of document numbers (such as INV/26-27/001 to INV/26-27/010) as Table 13 reports it."""
 

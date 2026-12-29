@@ -15,8 +15,8 @@ from datetime import date, datetime
 from typing import TYPE_CHECKING, TypedDict
 
 from gst_auto.core.gstin import VALID_GST_RATES
-from gst_auto.core.hsn_rules import hsn_problem
-from gst_auto.models import Gstr1Doc, Gstr1Line, SeriesRange, as_number, as_text, parse_items
+from gst_auto.core.hsn_rules import NO_HSN_RULES, hsn_problem, may_have_no_hsn
+from gst_auto.models import Gstr1Doc, Gstr1Line, HsnRules, SeriesRange, as_number, as_text, parse_items
 from gst_auto.pipeline.bill_amounts import item_tax
 
 if TYPE_CHECKING:
@@ -358,13 +358,11 @@ def earlier_dated(docs: list[Gstr1Doc], period: str) -> int:
 
 
 def read_documents(
-    df: pd.DataFrame, client_gstin: str, period: str = "", *,
-    min_hsn_digits: int | None = None, eight_digit_prefixes: Sequence[str] = (),
+    df: pd.DataFrame, client_gstin: str, period: str = "", *, rules: HsnRules = NO_HSN_RULES,
 ) -> list[Gstr1Doc]:
     """The sales as documents. Raises SalesDataError naming every bill that cannot be reported correctly.
 
-    `min_hsn_digits` is the fewest digits an HSN/SAC code may have for the client's turnover band, and
-    `eight_digit_prefixes` the codes that must have eight (see ``core/hsn_rules``)."""
+    `rules` are the HSN/SAC rules of the client (see ``core/hsn_rules``)."""
     client_state = client_gstin[:2]
     docs: list[Gstr1Doc] = []
     problems: list[str] = []
@@ -391,12 +389,15 @@ def read_documents(
         pos = as_text(row.get("pos_state_code")).zfill(2)
         inter = pos != client_state
         hsn = re.sub(r"\D", "", as_text(row.get("hsn_sac")))
+        cp_gstin = as_text(row.get("counterparty_gstin")).upper()
         lines = _lines(row, shown, inter, hsn, problems)
         for line in lines:
+            if not line.hsn and may_have_no_hsn(rules, registered_buyer=bool(cp_gstin)):
+                continue  # a sale to an unregistered buyer by a client up to Rs 5 crore may have no HSN/SAC
             if len(line.hsn) not in HSN_LENGTHS:
                 problems.append(f"{shown}: the HSN/SAC code '{line.hsn}' must have 4, 6 or 8 digits")
                 break
-            if rule := hsn_problem(line.hsn, min_hsn_digits, eight_digit_prefixes):
+            if rule := hsn_problem(line.hsn, rules):
                 problems.append(f"{shown}: {rule}")
                 break
             if line.rate <= 0:
@@ -404,7 +405,6 @@ def read_documents(
                 break
         if len(problems) > found:
             continue
-        cp_gstin = as_text(row.get("counterparty_gstin")).upper()
         txval = sum(line.txval for line in lines)
         total = sum(line.txval + line.iamt + line.camt + line.samt + line.csamt for line in lines)
         value = as_number(row.get("grand_total"))
@@ -587,14 +587,14 @@ def note_routes(docs: list[Gstr1Doc], originals: Callable[[], Mapping[str, bool]
 
 def build_gstr1_payload(
     client_gstin: str, period: str, df: pd.DataFrame, nil_source: str = "", *, gaps_cancelled: bool = False,
-    originals: Callable[[], Mapping[str, bool]] | None = None, min_hsn_digits: int | None = None,
-    eight_digit_prefixes: Sequence[str] = (),
+    originals: Callable[[], Mapping[str, bool]] | None = None, rules: HsnRules = NO_HSN_RULES,
 ) -> tuple[Gstr1Payload, Gstr1Totals]:
     """The GSTR-1 JSON and its totals for the sales in `df`. With `gaps_cancelled`, the numbers missing from a
     document series are reported as cancelled (the operator has confirmed that). `originals` gives, only when a
     note needs it, the earlier invoices of the client and whether each was a B2CL invoice (see note_against_b2cl).
-    `min_hsn_digits` and `eight_digit_prefixes` are the HSN rules of ``read_documents``."""
-    docs = read_documents(df, client_gstin, period, min_hsn_digits=min_hsn_digits, eight_digit_prefixes=eight_digit_prefixes)
+    `rules` are the HSN rules of ``read_documents``; a sale without an HSN is left out of Table 12 but kept in the
+    totals."""
+    docs = read_documents(df, client_gstin, period, rules=rules)
     against_b2cl = note_routes(docs, originals)
 
     b2b: defaultdict[str, list[B2BInvoice]] = defaultdict(list)
@@ -606,10 +606,16 @@ def build_gstr1_payload(
         "hsn_b2b": defaultdict(lambda: [0.0] * 6), "hsn_b2c": defaultdict(lambda: [0.0] * 6),
     }
 
+    net = [0.0] * 5  # taxable value, IGST, CGST, SGST and cess of every line, whether or not it has an HSN
+
     for position, doc in enumerate(docs):
         sign = -1.0 if doc.vtype == "CRN" else 1.0
         tab = hsn["hsn_b2b" if doc.cp_gstin else "hsn_b2c"]
         for line in doc.lines:
+            for index, value in enumerate((line.txval, line.iamt, line.camt, line.samt, line.csamt)):
+                net[index] += sign * value
+            if not line.hsn:
+                continue  # allowed only for a sale to an unregistered buyer (see read_documents): not in Table 12
             bucket = tab[(line.hsn, line.uqc, line.rate)]
             for index, value in enumerate((line.txval, line.iamt, line.camt, line.samt, line.csamt, line.qty)):
                 bucket[index] += sign * value
@@ -683,10 +689,10 @@ def build_gstr1_payload(
         "cdnr_notes": sum(len(entry["nt"]) for entry in payload["cdnr"]),
         "hsn_rows": len(hsn_all),
         "assumed_unit_lines": sum(line.assumed for doc in docs for line in doc.lines),
-        "net_taxable": _money(sum(row["txval"] for row in hsn_all)),
-        "net_igst": _money(sum(row["iamt"] for row in hsn_all)),
-        "net_cgst": _money(sum(row["camt"] for row in hsn_all)),
-        "net_sgst": _money(sum(row["samt"] for row in hsn_all)),
-        "net_cess": _money(sum(row["csamt"] for row in hsn_all)),
+        "net_taxable": _money(net[0]),
+        "net_igst": _money(net[1]),
+        "net_cgst": _money(net[2]),
+        "net_sgst": _money(net[3]),
+        "net_cess": _money(net[4]),
     }
     return payload, totals

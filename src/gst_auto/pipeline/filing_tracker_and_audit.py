@@ -10,7 +10,7 @@ from typing import Any, TypedDict
 
 import pandas as pd
 
-from gst_auto.core import data_paths, periods, report_paths
+from gst_auto.core import data_paths, periods, report_paths, turnover
 from gst_auto.core.log_config import setup_logging
 from gst_auto.core.mail import gmail_credentials, open_smtp, practice_name
 from gst_auto.core.periods import financial_year, fy_periods
@@ -129,7 +129,12 @@ def calculate_late_fee_and_interest(
     is_nil: bool,
     net_cash_payable: float,
     ref_date: date,
+    band: str = "",
+    return_type: str = "GSTR3B",
 ) -> tuple[int, float, float]:
+    """``(days late, late fee, interest)``. The late fee is a daily amount (Rs 50, or Rs 20 for a nil return) up to a
+    cap that depends on the turnover `band` (see ``core/turnover``). Interest is 18% a year on the net cash tax
+    payable and only for a GSTR-3B; a GSTR-1, or a nil return, carries none."""
     if filed_dt_str:
         try:
             actual_dt = datetime.strptime(filed_dt_str.strip(), "%Y-%m-%d").date()
@@ -145,9 +150,10 @@ def calculate_late_fee_and_interest(
         return 0, 0.0, 0.0
 
     daily_fee = 20.0 if is_nil else 50.0
-    max_cap = 500.0 if is_nil else 5000.0
-    late_fee = min(delay_days * daily_fee, max_cap)
-    interest = round((max(0.0, net_cash_payable) * 0.18 * delay_days) / 365.0, 2)
+    late_fee = min(delay_days * daily_fee, turnover.late_fee_cap(band, is_nil=is_nil))
+    interest = 0.0
+    if return_type == "GSTR3B" and not is_nil:
+        interest = round((max(0.0, net_cash_payable) * 0.18 * delay_days) / 365.0, 2)
     return delay_days, round(late_fee, 2), interest
 
 def load_period_metrics(code: str, gstin: str, period: str) -> PeriodMetrics:
@@ -232,6 +238,7 @@ def sync_filing_register(clients: list[dict[str, str]], target_periods: list[str
         name = c.get("legal_name", "").strip()
         gstin = c.get("gstin", "").strip().upper()
         freq = c.get("filing_frequency", "Monthly").strip()
+        band = turnover.stored_band(c.get("turnover_band", ""))
 
         for period in target_periods:
             m_int = int(period.split("-")[0])
@@ -290,6 +297,8 @@ def sync_filing_register(clients: list[dict[str, str]], target_periods: list[str
                     is_nil=is_nil,
                     net_cash_payable=cash_val,
                     ref_date=today,
+                    band=band,
+                    return_type=rt,
                 )
                 if rt in NOT_REQUIRED:  # no late fee; an IFF cannot be late, and PMT-06 interest is not worked out here
                     late_fee = interest = 0.0

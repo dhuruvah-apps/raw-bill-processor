@@ -55,6 +55,17 @@ of the next financial year.
 prefix per row in the first column, `#` for a comment). It is created empty. Your CA can add rows; a sales bill whose
 HSN code starts with a listed prefix but has fewer than 8 digits is reported in the GST error check and blocks GSTR-1.
 
+**The portal's HSN and SAC lists.** Put the lists downloaded from the GST portal in the `data` folder as
+`hsn_master.json` (entries with `HSN_CD`) and `sac_master.json` (entries with `SAC_CD`). With both present, a sales
+bill whose HSN/SAC code is not on the lists is reported in the GST error check and blocks GSTR-1. Without them, or if
+one cannot be read, the codes are not checked (nothing is blocked for that reason).
+
+**Retail sales without an HSN.** For a client **up to Rs 5 crore** (the first two bands), a sale to an unregistered
+buyer (B2CL, B2CS and the credit or debit notes to such buyers) may have no HSN/SAC code: it is still reported in its
+table and counted in the return's totals, but it is left out of Table 12. Sales to registered buyers always need a
+code, and so does every sale of a client **above Rs 5 crore**. A code that is present but wrong is never treated as
+"none". Please have your CA confirm this rule for your clients.
+
 ### Vendors
 
 | Column | Required | Format |

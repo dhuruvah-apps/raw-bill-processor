@@ -531,6 +531,22 @@ def test_the_filing_tracker_lists_each_return_and_records_its_arn(workspace: Wor
     assert app is not None
 
 
+def test_the_filing_tracker_explains_the_late_fee_and_applies_the_clients_cap(
+    workspace: Workspace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    app = QApplication.instance() or QApplication([])
+    dialog = _tracker_dialog(workspace)  # the demo client is "Up to 1.5 crore"; both returns are years late
+
+    assert [_cell(dialog.returns_table, row, 6) for row in range(2)] == ["2,000.00", "2,000.00"]
+    header = dialog.returns_table.horizontalHeaderItem(6)
+    assert header is not None and "confirm with your CA" in header.toolTip()
+    gstr1, gstr3b = dialog.returns_table.item(0, 6), dialog.returns_table.item(1, 6)
+    assert gstr1 is not None and gstr3b is not None
+    assert "Interest is worked out only for GSTR-3B" in gstr1.toolTip() and gstr3b.toolTip() == ""
+    assert app is not None
+
+
 def test_the_filing_tracker_asks_for_a_selection_and_reports_a_refusal(
     workspace: Workspace, monkeypatch: pytest.MonkeyPatch
 ) -> None:

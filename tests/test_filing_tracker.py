@@ -114,6 +114,33 @@ def test_late_fee_caps(is_nil: bool, delay: int, expected_fee: float) -> None:
     assert ft.calculate_late_fee_and_interest(DUE, filed, is_nil, 0, TODAY)[1] == expected_fee
 
 
+@pytest.mark.parametrize(
+    ("band", "is_nil", "expected"),
+    [("Up to 1.5 crore", False, 2000.0), ("1.5 to 5 crore", False, 5000.0), ("Above 5 crore", False, 10000.0),
+     ("", False, 5000.0), ("Above 5 crore", True, 500.0), ("Up to 1.5 crore", True, 500.0)],
+)
+def test_the_late_fee_cap_follows_the_turnover_band(band: str, is_nil: bool, expected: float) -> None:
+    filed = (DUE + timedelta(days=400)).isoformat()  # long enough to reach any cap
+
+    assert ft.calculate_late_fee_and_interest(DUE, filed, is_nil, 0, TODAY, band=band)[1] == expected
+
+
+def test_a_late_fee_below_the_cap_is_the_daily_amount() -> None:
+    assert ft.calculate_late_fee_and_interest(DUE, "2026-12-30", False, 0, TODAY, band="Up to 1.5 crore")[1] == 500.0
+    assert ft.calculate_late_fee_and_interest(DUE, "2026-12-30", True, 0, TODAY, band="Above 5 crore")[1] == 200.0
+
+
+@pytest.mark.parametrize(
+    ("return_type", "is_nil", "interest"),
+    [("GSTR3B", False, 14.79), ("GSTR3B", True, 0.0), ("GSTR1", False, 0.0), ("GSTR1", True, 0.0)],
+)
+def test_interest_is_worked_out_only_for_a_gstr3b_that_is_not_nil(return_type: str, is_nil: bool, interest: float) -> None:
+    days, fee, charged = ft.calculate_late_fee_and_interest(DUE, "2026-12-23", is_nil, 10000, TODAY, return_type=return_type)
+
+    assert days == 3 and fee == (60.0 if is_nil else 150.0)  # the late fee is charged either way
+    assert charged == interest
+
+
 def test_negative_cash_has_no_interest_and_bad_date_is_ignored() -> None:
     assert ft.calculate_late_fee_and_interest(DUE, "2026-12-30", False, -500, TODAY)[2] == 0.0
     assert ft.calculate_late_fee_and_interest(DUE, "30/12/2026", False, 500, TODAY) == (0, 0.0, 0.0)
@@ -152,6 +179,17 @@ def test_a_quarterly_client_gets_the_same_returns_as_a_qrmp_one(tracker: Workspa
 )
 def test_the_returns_of_a_month(freq: str, month: int, expected: list[str]) -> None:
     assert ft.returns_for(freq, month) == expected
+
+
+def test_the_registers_late_fee_uses_the_clients_band_and_gstr1_carries_no_interest(tracker: Workspace) -> None:
+    big = {**client("Monthly", GSTIN, "C998"), "turnover_band": "Above 5 crore"}
+    small = {**client("Monthly", OTHER_STATE_GSTIN, "C997"), "turnover_band": "Up to 1.5 crore"}
+    df = ft.sync_filing_register([big, small], ["04-2026"])  # long overdue on 17 Dec 2026: every cap is reached
+
+    fees = {(r["gstin"], r["return_type"]): (r["late_fee_rs"], r["interest_rs"]) for _, r in df.iterrows()}
+    assert fees[(GSTIN, "GSTR1")] == ("10000.00", "0.00")
+    assert fees[(OTHER_STATE_GSTIN, "GSTR1")] == ("2000.00", "0.00")
+    assert fees[(GSTIN, "GSTR3B")][0] == "10000.00"
 
 
 def test_the_optional_iff_and_the_conditional_payment_are_never_overdue_or_charged(tracker: Workspace) -> None:

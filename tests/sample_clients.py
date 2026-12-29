@@ -70,6 +70,8 @@ class Workspace:
             "CLIENT_MASTER_CSV": self.data / "client_master.csv",
             "VENDOR_MASTER_CSV": self.data / "vendor_master.csv",
             "EIGHT_DIGIT_CSV": self.data / "hsn_eight_digit_prefixes.csv",
+            "HSN_MASTER_JSON": self.data / "hsn_master.json",
+            "SAC_MASTER_JSON": self.data / "sac_master.json",
             "ENV_FILE": self.root / ".env",
         }
 

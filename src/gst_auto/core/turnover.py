@@ -44,3 +44,20 @@ def stored_band(value: str) -> str:
 def min_hsn_digits(band: str) -> int | None:
     """The fewest digits an HSN/SAC code in Table 12 may have for this band, or None when no band is set."""
     return MIN_HSN_DIGITS.get(band.strip())
+
+
+def b2c_hsn_optional(band: str) -> bool:
+    """Whether sales to unregistered buyers may go into GSTR-1 without an HSN/SAC code (up to Rs 5 crore)."""
+    return band.strip() in (UP_TO_1_5, FROM_1_5_TO_5)
+
+
+LATE_FEE_CAPS = {UP_TO_1_5: 2000.0, FROM_1_5_TO_5: 5000.0, ABOVE_5: 10000.0}
+NIL_LATE_FEE_CAP = 500.0
+DEFAULT_LATE_FEE_CAP = 5000.0  # what applied before the band was stored; used while no band is set
+
+
+def late_fee_cap(band: str, *, is_nil: bool) -> float:
+    """The most a late fee can come to: Rs 500 for a nil return, else by turnover band."""
+    if is_nil:
+        return NIL_LATE_FEE_CAP
+    return LATE_FEE_CAPS.get(band.strip(), DEFAULT_LATE_FEE_CAP)

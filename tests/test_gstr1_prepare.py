@@ -390,6 +390,38 @@ def test_codes_on_the_eight_digit_list_need_eight_digits(books: Books, workspace
     assert (row.status, row.flagged) == (g1.BLOCKED, 1)  # S-1 has six digits where the list asks for eight
 
 
+def test_a_client_up_to_five_crore_can_freeze_a_retail_sale_with_no_hsn_and_the_totals_keep_it(
+    books: Books, workspace: Workspace
+) -> None:
+    books.read(bill("S-1"), bill("R-1", counterparty_gstin="", hsn_sac="", taxable_value=500.0, igst=90.0, grand_total=590.0))
+    books.approve("S-1", "R-1")
+
+    row = client(freeze(PERIOD, "C999"))
+
+    assert (row.status, row.taxable, row.igst) == (g1.FROZEN, 1500.0, 270.0)  # the retail sale is in the return's totals
+    payload = json.loads((books.snapshots / row.json_file).read_text(encoding="utf-8"))
+    assert [r["hsn_sc"] for r in payload["hsn"]["hsn_b2b"]] == ["8471"] and "hsn_b2c" not in payload["hsn"]
+    assert payload["b2cs"][0]["txval"] == 500.0
+
+    workspace.write_master({**DEMO_CLIENT, "turnover_band": "Above 5 crore"})  # above 5 crore: a code is needed
+    again = client(g1.prepare_gstr1(PERIOD))
+    assert (again.status, again.flagged) == (g1.BLOCKED, 2)  # the retail sale has no code, and S-1's 4 digits are too few
+
+
+def test_codes_the_portal_does_not_list_are_reported_when_its_lists_are_installed(books: Books, workspace: Workspace) -> None:
+    (workspace.data / "hsn_master.json").write_text('[{"HSN_CD": "8471"}]', encoding="utf-8")
+    (workspace.data / "sac_master.json").write_text('[{"SAC_CD": 9983}]', encoding="utf-8")
+    books.read(bill("S-1"), bill("S-2", hsn_sac="8472"))
+    books.approve("S-1", "S-2")
+
+    row = client(g1.prepare_gstr1(PERIOD))
+
+    assert (row.status, row.flagged) == (g1.BLOCKED, 1)
+    flagged = pd.read_csv(books.processed.parent / "03_Exceptions" / "hygiene_exceptions.csv", dtype=str)
+    assert flagged["invoice_no"].tolist() == ["S-2"]
+    assert "not on the GST portal's HSN/SAC list" in flagged["hygiene_errors"].iloc[0]
+
+
 # ---------- credit and debit notes to unregistered buyers ----------
 def note(number: str = "CN-1", **overrides: str | float) -> dict[str, str | float]:
     """A credit note of 472 to an unregistered buyer in another state."""
