@@ -1,14 +1,19 @@
 """The FastAPI application: routers under /api/v1, security headers, and optional CORS and host checks."""
 import logging
 import os
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
+from typing import TYPE_CHECKING
 
 from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
 
 from gst_auto import __version__
-from gst_auto.api.routers import auth, master_data, settings, system, users
+from gst_auto.api.routers import auth, bills, exceptions, jobs, master_data, settings, system, users
+
+if TYPE_CHECKING:
+    from gst_auto.api.jobs import JobManager
 
 API_PREFIX = "/api/v1"
 CORS_VARIABLE = "GST_AUTO_API_CORS_ORIGINS"  # comma-separated origins of a browser front end; none by default
@@ -28,10 +33,18 @@ def _list(variable: str) -> list[str]:
     return [item.strip() for item in os.environ.get(variable, "").split(",") if item.strip()]
 
 
+@asynccontextmanager
+async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    yield
+    manager: JobManager | None = getattr(app.state, "jobs", None)
+    if manager is not None:
+        manager.shutdown()
+
+
 def create_app() -> FastAPI:
     docs = os.environ.get(DOCS_VARIABLE, "") == "1"
     app = FastAPI(
-        title="Raw Bill Processor API", version=__version__,
+        title="Raw Bill Processor API", version=__version__, lifespan=lifespan,
         docs_url="/docs" if docs else None, redoc_url=None, openapi_url="/openapi.json" if docs else None,
     )
 
@@ -54,6 +67,6 @@ def create_app() -> FastAPI:
             response.headers.setdefault(name, value)
         return response
 
-    for router in (system.router, auth.router, users.router, settings.router, master_data.router):
+    for router in (system.router, auth.router, users.router, settings.router, master_data.router, bills.router, exceptions.router, jobs.router):
         app.include_router(router, prefix=API_PREFIX)
     return app

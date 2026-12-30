@@ -6,6 +6,7 @@ from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from gst_auto.api import locking, security
+from gst_auto.api.jobs import JobManager
 from gst_auto.api.users import SqliteUserStore, UserStore
 from gst_auto.models import Role, User
 
@@ -21,7 +22,16 @@ def get_store(request: Request) -> UserStore:
     return store
 
 
+def get_jobs(request: Request) -> JobManager:
+    jobs: JobManager | None = getattr(request.app.state, "jobs", None)
+    if jobs is None:
+        jobs = JobManager()
+        request.app.state.jobs = jobs
+    return jobs
+
+
 Store = Annotated[UserStore, Depends(get_store)]
+Jobs = Annotated[JobManager, Depends(get_jobs)]
 
 
 def current_user(

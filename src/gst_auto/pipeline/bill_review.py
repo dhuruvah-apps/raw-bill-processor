@@ -70,8 +70,13 @@ def review_counts(period_dir: Path) -> ReviewCounts:
     )
 
 
-def pending_bill_rows(period: str | None = None) -> list[dict[str, str]]:
-    """Return pending queue rows with client context for GUI/other callers."""
+class UnconfirmedGuessError(ValueError):
+    """A bill whose GST rate or HSN/SAC was guessed from the item names cannot be approved until the operator checks it."""
+
+
+def queued_bill_rows(period: str | None = None, status: str | None = "PENDING") -> list[dict[str, str]]:
+    """The approval-queue rows of the period with client context: those with this approval status, or all of them when
+    `status` is None."""
     period = period or app_settings.default_period()
     rows: list[dict[str, str]] = []
     for code, gstin, period_dir in _client_periods(period):
@@ -79,14 +84,19 @@ def pending_bill_rows(period: str | None = None) -> list[dict[str, str]]:
         if not path.exists():
             continue
         queue = pd.read_csv(path, dtype=str, keep_default_na=False)
-        pending = queue[queue["approval_status"] == "PENDING"]
-        for _, row in pending.iterrows():
+        chosen = queue if status is None else queue[queue["approval_status"] == status]
+        for _, row in chosen.iterrows():
             item = cast("dict[str, str]", {column: str(value) for column, value in row.items()})
             item["client_code"] = code
             item["client_gstin"] = gstin
             item["period_dir"] = str(period_dir)
             rows.append(item)
     return rows
+
+
+def pending_bill_rows(period: str | None = None) -> list[dict[str, str]]:
+    """Return pending queue rows with client context for GUI/other callers."""
+    return queued_bill_rows(period, "PENDING")
 
 
 def decide_bill(
@@ -112,7 +122,7 @@ def decide_bill(
         if status == "APPROVED":
             decided = {str(column): str(value) for column, value in queue.loc[matches].iloc[0].items()}
             if has_guess(decided.get("review_notes", "")):
-                raise ValueError(
+                raise UnconfirmedGuessError(
                     "The GST rate or HSN/SAC of this bill was guessed from the item names, not read from the bill. "
                     "Open Edit Bill, check them, tick the confirmation and save; then approve it."
                 )
