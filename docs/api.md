@@ -4,8 +4,8 @@ The bill processor can be driven over HTTP, so a web or mobile front end, or a s
 does. It is a FastAPI application under `/api/v1`. The desktop app is unchanged and calls the same functions.
 
 !!! note "Status"
-    Built so far: **system, auth, users, settings, master data, bills, exceptions, GSTR-1, compliance and jobs**. The
-    filing tracker, notifications and exports are added group by group (see the end of this page).
+    Built so far: **system, auth, users, settings, master data, bills, exceptions, GSTR-1, compliance, filing tracker and jobs**. The
+    notifications and exports are added group by group (see the end of this page).
 
 ## Running it
 
@@ -83,6 +83,27 @@ A role may do everything the ones before it may. The last active admin cannot be
 | **exceptions** | `GET /exceptions/summary`, `/bills`, `/files`, `/targets`; originals at `GET /exceptions/bills/{client}/{hash}/source` and `GET /exceptions/files/{client}/source?source_file=`; operator actions: `POST /exceptions/bills/{client}/{hash}/release`, `/move`, `/discard` and `POST /exceptions/files/{client}/discard` |
 | **gstr1** | `GET /gstr1` (overview), `POST /gstr1/refresh`, `POST /gstr1/freeze`, `POST /gstr1/nil`, `POST /gstr1/{client}/notes`, `POST /gstr1/{client}/iff` (file upload), `GET /gstr1/{client}/files/json|review` |
 | **compliance** | `POST /compliance/gst-errors/check`, `GET /compliance/gst-errors`, `GET /compliance/gst-errors/file`, `POST /compliance/uploads/scan`, `GET /compliance/overview`, `GET /compliance/overview/export` |
+| **tracker** | `GET /tracker`, `POST /tracker/returns/arn`, `GET`/`POST /tracker/notices`, `POST /tracker/notices/reply`, `GET /tracker/notices/alerts`, `POST /tracker/notices/alerts/send` |
+
+### Filing tracker and notices
+
+- **Returns:** `GET /tracker?period=11-2026` gives each client's returns for the period with the deadline, status
+  (`PENDING`, `OVERDUE`, `FILED_ON_TIME`, `FILED_LATE`, and `OPTIONAL` or `PAY_IF_DUE` for a quarterly filer's off
+  months), acknowledgement number and any late fee, plus the year's notices and the client list. Reading it brings the
+  registers up to date, so while a background job has the files it answers **409** and can be tried again.
+  `POST /tracker/returns/arn` (operator) records the ARN (letters and digits only) and the filing date, which cannot be in
+  the future; it marks the return filed on time or late. A return that is not due for the client in that period is 404.
+- **Notices:** a notice belongs to a financial year, given as `?fy=2026-27` (left out: the year of the starting
+  period). `POST /tracker/notices` logs a notice received on the GST portal. The reply deadline is the `due_date` sent, or
+  the standard time for the form (Settings > Timing). A notice with the same reference is replaced only when
+  `replace_existing` is true, otherwise **409** `notice_exists`. `POST /tracker/notices/reply` records the reply ARN and
+  date and closes the notice; a second reply is **409** `notice_closed`. The notice reference goes in the request body, not
+  the path, because references can contain `/`.
+- **Deadline alerts:** `GET /tracker/notices/alerts` (operator) previews the open notices within a week of the deadline,
+  within 48 hours or overdue that the partners have not been emailed about at that level, and who would be told.
+  `POST /tracker/notices/alerts/send` (operator) emails them and needs `{"confirm": true}`. It answers `sent: 0` when
+  there is nothing new, **409** `no_recipients` or `email_not_configured` when the Gmail sender is not set up, and
+  **502** when the mail server could not be reached (the details are in the log, not the reply).
 
 ### Compliance
 
@@ -201,8 +222,7 @@ Every sign-in (and refusal), user change, settings change, master-data change an
 
 ## Still to come
 
-In this order: the **filing tracker** and notices,
-**notifications** (reminders, Gmail fetch) and **exports** (Tally). The Gmail fetch will use the same job mechanism. Moving the desktop app onto the API, sign-in through an
+In this order: **notifications** (reminders, Gmail fetch) and **exports** (Tally). The Gmail fetch will use the same job mechanism. Moving the desktop app onto the API, sign-in through an
 identity provider (OpenID Connect) with two-factor, and several practices in one deployment are later steps; the
 user store sits behind a small interface and every user already carries a `practice`, so they can be added without
 rewriting the routers.

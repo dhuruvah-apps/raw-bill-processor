@@ -682,6 +682,23 @@ def email_notice_alerts(fy: str) -> int:
     return send_partner_notice_sla_alerts(sync_and_evaluate_notices(_read_clients(), fy), fy=fy)
 
 
+def _notice_rows(notices_df: pd.DataFrame) -> list[NoticeRow]:
+    return [
+        NoticeRow(
+            ref_id=str(r["notice_ref_id"]), client_code=str(r["client_code"]), legal_name=str(r["legal_name"]),
+            gstin=str(r["gstin"]), form_type=str(r["form_type"]), reply_due=str(r["reply_due_date"]),
+            days_remaining=int(_number(r["days_remaining"])), status=str(r["sla_status"]), demand=_number(r["demand_amount_rs"]),
+            reply_arn=str(r["reply_arn"]), remarks=str(r["remarks"]),
+        )
+        for _, r in notices_df.iterrows()
+    ]
+
+
+def load_notices(fy: str) -> list[NoticeRow]:
+    """The financial year's notices with their deadlines brought up to date."""
+    return _notice_rows(sync_and_evaluate_notices(_read_clients(), fy))
+
+
 def load_tracker(period: str) -> TrackerSnapshot:
     """Bring the period's filing register and the notices register up to date and return them for display."""
     clients = _read_clients()
@@ -697,15 +714,7 @@ def load_tracker(period: str) -> TrackerSnapshot:
         )
         for _, r in reg_df[reg_df["period"] == period].iterrows()
     ]
-    notices = [
-        NoticeRow(
-            ref_id=str(r["notice_ref_id"]), client_code=str(r["client_code"]), legal_name=str(r["legal_name"]),
-            gstin=str(r["gstin"]), form_type=str(r["form_type"]), reply_due=str(r["reply_due_date"]),
-            days_remaining=int(_number(r["days_remaining"])), status=str(r["sla_status"]), demand=_number(r["demand_amount_rs"]),
-            reply_arn=str(r["reply_arn"]), remarks=str(r["remarks"]),
-        )
-        for _, r in notices_df.iterrows()
-    ]
+    notices = _notice_rows(notices_df)
     choices = [
         ClientChoice(c.get("client_code", "").strip().upper(), c.get("legal_name", "").strip(), c.get("gstin", "").strip().upper())
         for c in clients

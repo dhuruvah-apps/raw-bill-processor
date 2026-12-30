@@ -1,4 +1,5 @@
 """Shapes of requests and responses (what the API documents and checks), one place for all routers."""
+from datetime import date
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -542,3 +543,100 @@ class PracticeOverviewOut(BaseModel):
     gstr1_filed: int
     gstr3b_filed: int
     clients: list[ClientOverviewOut]
+
+
+# ---------- filing tracker and notices ----------
+class FilingOut(BaseModel):
+    client_code: str
+    name: str
+    gstin: str
+    period: str
+    return_type: str  # GSTR1, GSTR3B, IFF or PMT06
+    due_date: str
+    status: str  # PENDING, OVERDUE, FILED_ON_TIME, FILED_LATE, OPTIONAL, PAY_IF_DUE ...
+    arn: str
+    filed_date: str
+    late_fee: float
+
+
+class NoticeOut(BaseModel):
+    ref_id: str
+    client_code: str
+    name: str
+    gstin: str
+    form_type: str
+    reply_due: str
+    days_remaining: int
+    status: str  # REPLIED_CLOSED, OVERDUE(3d), URGENT_(2d_left), OPEN(20d_left)
+    is_open: bool
+    demand: float
+    reply_arn: str
+    remarks: str
+
+
+class ClientRefOut(BaseModel):
+    client_code: str
+    name: str
+    gstin: str
+
+
+class TrackerOut(BaseModel):
+    period: str
+    fy: str
+    filings: list[FilingOut]
+    notices: list[NoticeOut]
+    clients: list[ClientRefOut]
+
+
+class ArnIn(BaseModel):
+    gstin: str = Field(min_length=15, max_length=15)
+    period: str = Field(pattern=r"^(0[1-9]|1[0-2])-20\d{2}$", description="MM-YYYY")
+    return_type: Literal["GSTR1", "GSTR3B", "IFF", "PMT06"]
+    arn: str = Field(max_length=40, description="The acknowledgement number from the GST portal: letters and digits only.")
+    filed_date: date = Field(description="The day it was filed; it cannot be in the future.")
+
+
+class NoticeIn(BaseModel):
+    gstin: str = Field(min_length=15, max_length=15, description="Must belong to a client in the master data.")
+    form_type: str = Field(min_length=1, max_length=20, description="For example ASMT-10, DRC-01, DRC-01A; the reply deadline follows it.")
+    ref_id: str = Field(min_length=1, max_length=60, description="The reference number on the notice.")
+    issue_date: date = Field(description="It cannot be in the future.")
+    due_date: date | None = Field(default=None, description="Left out: the standard reply time for the form (Settings).")
+    demand: float = Field(default=0, ge=0, allow_inf_nan=False, description="Rupees.")
+    section: str = Field(default="", max_length=100)
+    remarks: str = Field(default="", max_length=500)
+    replace_existing: bool = Field(default=False, description="Needed to overwrite a notice that has the same reference.")
+
+
+class NoticeReplyIn(BaseModel):
+    ref_id: str = Field(min_length=1, max_length=60)
+    arn: str = Field(max_length=40)
+    replied_date: date = Field(description="It cannot be in the future.")
+
+
+class NoticeAlertOut(BaseModel):
+    tier: Literal["OVERDUE", "CRITICAL_48H", "URGENT_7D"]
+    days_left: int
+    ref_id: str
+    client_code: str
+    name: str
+    gstin: str
+    form_type: str
+    section: str
+    reply_due: str
+    demand: float
+    remarks: str
+
+
+class NoticeAlertsOut(BaseModel):
+    recipients: list[str]
+    alerts: list[NoticeAlertOut]
+
+
+class SendAlertsIn(BaseModel):
+    confirm: Literal[True] = Field(description="Must be true: the email goes to the practice partners.")
+
+
+class AlertsSentOut(BaseModel):
+    sent: int  # notices the email reported; 0 when there was nothing new to report
+    recipients: list[str]
