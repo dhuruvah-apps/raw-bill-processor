@@ -10,7 +10,20 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
 
 from gst_auto import __version__
-from gst_auto.api.routers import auth, bills, compliance, exceptions, gstr1, jobs, master_data, settings, system, tracker, users
+from gst_auto.api.routers import (
+    auth,
+    bills,
+    compliance,
+    exceptions,
+    gstr1,
+    jobs,
+    master_data,
+    notifications,
+    settings,
+    system,
+    tracker,
+    users,
+)
 
 if TYPE_CHECKING:
     from gst_auto.api.jobs import JobManager
@@ -69,7 +82,7 @@ def create_app() -> FastAPI:
 
     for router in (
         system.router, auth.router, users.router, settings.router, master_data.router, bills.router, exceptions.router,
-        gstr1.router, compliance.router, tracker.router, jobs.router,
+        gstr1.router, compliance.router, tracker.router, notifications.router, jobs.router,
     ):
         app.include_router(router, prefix=API_PREFIX)
     return app

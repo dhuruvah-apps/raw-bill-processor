@@ -4,8 +4,8 @@ The bill processor can be driven over HTTP, so a web or mobile front end, or a s
 does. It is a FastAPI application under `/api/v1`. The desktop app is unchanged and calls the same functions.
 
 !!! note "Status"
-    Built so far: **system, auth, users, settings, master data, bills, exceptions, GSTR-1, compliance, filing tracker and jobs**. The
-    notifications and exports are added group by group (see the end of this page).
+    Built so far: **system, auth, users, settings, master data, bills, exceptions, GSTR-1, compliance, filing tracker,
+    notifications and jobs**. Exports are added group by group (see the end of this page).
 
 ## Running it
 
@@ -84,6 +84,24 @@ A role may do everything the ones before it may. The last active admin cannot be
 | **gstr1** | `GET /gstr1` (overview), `POST /gstr1/refresh`, `POST /gstr1/freeze`, `POST /gstr1/nil`, `POST /gstr1/{client}/notes`, `POST /gstr1/{client}/iff` (file upload), `GET /gstr1/{client}/files/json|review` |
 | **compliance** | `POST /compliance/gst-errors/check`, `GET /compliance/gst-errors`, `GET /compliance/gst-errors/file`, `POST /compliance/uploads/scan`, `GET /compliance/overview`, `GET /compliance/overview/export` |
 | **tracker** | `GET /tracker`, `POST /tracker/returns/arn`, `GET`/`POST /tracker/notices`, `POST /tracker/notices/reply`, `GET /tracker/notices/alerts`, `POST /tracker/notices/alerts/send` |
+| **notifications** (operator) | `GET /notifications/reminders`; jobs: `POST /notifications/reminders/send`, `POST /notifications/gmail/fetch` |
+
+### Notifications
+
+- **Client reminders:** `POST /compliance/uploads/scan` makes the list of clients with nothing uploaded.
+  `GET /notifications/reminders?period=11-2026` previews it: each client is `SEND`, `NO_EMAIL` (no valid address) or
+  `ALREADY_SENT` (reminded for this period). Without the scan it answers **409** `scan_needed`.
+  `POST /notifications/reminders/send` with `{"confirm": true}` emails the `SEND` clients. It pauses between emails
+  (Settings), so it is a **job**: poll `GET /jobs/{id}`. The result is `{period, sent, skipped, failed: [{client, reason}]}`;
+  a client whose email failed is not recorded as reminded, so the next run tries it again. It answers **409**
+  `email_not_configured` when the Gmail sender is not set, and `nothing_to_send` when nobody needs a reminder, and
+  starts no job in either case.
+- **Gmail fetch:** `POST /notifications/gmail/fetch` with `{"include_read": false}` saves the bills clients emailed into
+  their upload folders and records GSTR-3B approval replies. It only reads the mailbox (nothing is marked as read) and never
+  saves the same email twice. It is a **job**; the result is `{period, saved_files, clients, approvals, unmatched: [{sender,
+  subject, attachments}]}`, where `unmatched` are emails with bills from senders that match no client. Read the saved files
+  with `POST /bills/process`.
+- Reminders to vendors about missing ITC need the GSTR-2B reconciliation, which is parked, so they are not in the API yet.
 
 ### Filing tracker and notices
 
@@ -222,7 +240,7 @@ Every sign-in (and refusal), user change, settings change, master-data change an
 
 ## Still to come
 
-In this order: **notifications** (reminders, Gmail fetch) and **exports** (Tally). The Gmail fetch will use the same job mechanism. Moving the desktop app onto the API, sign-in through an
+In this order: **exports** (Tally). Moving the desktop app onto the API, sign-in through an
 identity provider (OpenID Connect) with two-factor, and several practices in one deployment are later steps; the
 user store sits behind a small interface and every user already carries a `practice`, so they can be added without
 rewriting the routers.

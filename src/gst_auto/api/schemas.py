@@ -640,3 +640,28 @@ class SendAlertsIn(BaseModel):
 class AlertsSentOut(BaseModel):
     sent: int  # notices the email reported; 0 when there was nothing new to report
     recipients: list[str]
+
+
+# ---------- notifications ----------
+class ReminderTargetOut(BaseModel):
+    client_code: str
+    name: str
+    gstin: str
+    email: str
+    action: Literal["SEND", "NO_EMAIL", "ALREADY_SENT"]
+
+
+class ReminderPlanOut(BaseModel):
+    period: str
+    to_send: int
+    no_email: int
+    already_sent: int
+    targets: list[ReminderTargetOut]
+
+
+class SendRemindersIn(BaseModel):
+    confirm: Literal[True] = Field(description="Must be true: the emails go to the clients.")
+
+
+class FetchGmailIn(BaseModel):
+    include_read: bool = Field(default=False, description="Also look at emails already marked as read. Emails already fetched are never saved twice.")

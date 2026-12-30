@@ -1,6 +1,5 @@
 """Bills: read, queue, correct, approve or reject, and look at the original."""
 import logging
-from collections.abc import Callable
 from dataclasses import asdict
 from pathlib import Path
 from typing import Annotated, Literal
@@ -9,9 +8,8 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from fastapi.responses import FileResponse
 
 from gst_auto.api.deps import UNPROCESSABLE, Jobs, Operator, Viewer, exclusive
-from gst_auto.api.jobs import AlreadyRunning
 from gst_auto.api.params import Period, resolve_period, stored_file
-from gst_auto.api.routers.jobs import job_out
+from gst_auto.api.routers.jobs import submit_job
 from gst_auto.api.schemas import (
     ApprovalStatus,
     BillEditIn,
@@ -66,15 +64,6 @@ def _need_secrets() -> None:
     if missing:
         raise HTTPException(status.HTTP_409_CONFLICT, f"Set these first (PUT /settings/secrets): {', '.join(missing)}")
 
-
-def _submit(jobs: Jobs, response: Response, kind: str, username: str, work: Callable[[], dict[str, object]]) -> JobOut:
-    try:
-        job = jobs.submit(kind, username, work)
-    except AlreadyRunning as exc:
-        raise HTTPException(status.HTTP_409_CONFLICT, {"message": str(exc), "job_id": exc.job.id}) from exc
-    response.status_code = status.HTTP_202_ACCEPTED
-    response.headers["Location"] = f"/api/v1/jobs/{job.id}"
-    return job_out(job)
 
 
 # ---------- reading ----------
@@ -137,7 +126,7 @@ def process_bills(operator: Operator, jobs: Jobs, response: Response, period: Pe
         bill_review.queue_processed_bills(chosen)
         return {"period": chosen, "pending": len(bill_review.pending_bill_rows(chosen))}
 
-    return _submit(jobs, response, "process-bills", operator.username, work)
+    return submit_job(jobs, response, "process-bills", operator.username, work)
 
 
 @router.post("/retry", response_model=JobOut, status_code=status.HTTP_202_ACCEPTED)
@@ -151,7 +140,7 @@ def retry_failed(operator: Operator, jobs: Jobs, response: Response, period: Per
         bill_review.queue_processed_bills(chosen)
         return {"period": chosen, "still_failed": still_failed, "pending": len(bill_review.pending_bill_rows(chosen))}
 
-    return _submit(jobs, response, "retry-bills", operator.username, work)
+    return submit_job(jobs, response, "retry-bills", operator.username, work)
 
 
 @router.post("/queue", dependencies=[Depends(exclusive)])
