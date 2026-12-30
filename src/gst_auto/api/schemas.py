@@ -360,3 +360,185 @@ class DiscardIn(BaseModel):
 
 class DiscardFileIn(DiscardIn):
     source_file: str = Field(max_length=300)
+
+
+# ---------- GSTR-1 ----------
+UNSUPPORTED_SUPPLIES = (
+    "This period has none of the supplies this tool cannot include: exports, SEZ supplies, nil-rated or exempt supplies, "
+    "reverse charge, advances received, amendments, receipt, payment or refund vouchers, or delivery challans."
+)
+
+
+class SeriesGapOut(BaseModel):
+    doc_num: int  # the document type of Table 13: 1 invoices, 4 debit notes, 5 credit notes
+    series: str
+    first: str
+    last: str
+    found: int
+    missing: list[str]
+
+
+class NoteQuestionOut(BaseModel):
+    type: Literal["CRN", "DBN"]
+    number: str
+
+
+class BlockerOut(BaseModel):
+    code: Literal["held_bills", "gst_errors", "notes_need_answer", "sales_file", "turnover_band_missing", "iff_file_missing"]
+    detail: str
+
+
+class Gstr1ClientOut(BaseModel):
+    client_code: str
+    name: str
+    gstin: str
+    frequency: str
+    status: Literal["READY", "FROZEN", "CHANGED", "BLOCKED", "NO_SALES", "QUARTERLY"]
+    can_freeze: bool  # READY or CHANGED
+    blockers: list[BlockerOut]  # why a BLOCKED client cannot be frozen yet
+    bills: int
+    taxable: float
+    igst: float
+    cgst: float
+    sgst: float
+    cess: float
+    tax: float
+    held: int
+    flagged: int
+    waiting: int
+    nil_return: bool
+    version: int
+    frozen_at: str
+    json_file: str
+    review_file: str
+    gaps: list[SeriesGapOut]  # missing document numbers: freezing needs the operator to confirm they were cancelled
+    earlier_dated: int
+    unplaced_notes: list[NoteQuestionOut]
+    turnover_band: str
+    months: list[str]
+    iff_missing: list[str]
+    iff_excluded: int
+    quantity_check: list[str]
+
+
+class Gstr1OverviewOut(BaseModel):
+    period: str
+    fy: str
+    counts: dict[str, int]
+    clients: list[Gstr1ClientOut]
+
+
+class FreezeIn(BaseModel):
+    client_codes: list[str] = Field(min_length=1)
+    confirm_no_unsupported_supplies: Literal[True] = Field(description=UNSUPPORTED_SUPPLIES)
+    cancelled_numbers_confirmed_for: list[str] = Field(
+        default_factory=list[str],
+        description="Clients whose missing document numbers the operator confirmed were cancelled. A client with missing numbers that is not listed is not frozen.",
+    )
+
+
+class NilIn(BaseModel):
+    client_codes: list[str] = Field(min_length=1)
+    confirm_no_unsupported_supplies: Literal[True] = Field(description=UNSUPPORTED_SUPPLIES)
+    confirm_no_sales: Literal[True] = Field(description="The client had no sales at all in the period, so a nil return is right.")
+
+
+class SkippedClientOut(BaseModel):
+    client_code: str
+    reason: str
+
+
+class FreezeOut(BaseModel):
+    frozen: list[str]
+    skipped: list[SkippedClientOut]
+    overview: Gstr1OverviewOut
+
+
+class NoteAnswerIn(BaseModel):
+    type: Literal["CRN", "DBN"]
+    number: str = Field(max_length=100)
+    against_b2cl: bool = Field(description="The invoice this note corrects was above Rs 1,00,000 and to another state (a B2CL invoice).")
+
+
+class NoteAnswersIn(BaseModel):
+    answers: list[NoteAnswerIn] = Field(min_length=1)
+
+
+# ---------- compliance ----------
+class ClientHygieneOut(BaseModel):
+    client_code: str
+    name: str
+    sales_ok: int
+    purchases_ok: int
+    flagged: int
+    not_approved: int  # approved-only run: bills left out because they are not approved yet
+    status: str
+
+
+class HygieneReportOut(BaseModel):
+    period: str
+    checked: int
+    flagged: int
+    not_approved: int
+    clients: list[ClientHygieneOut]
+    has_errors_list: bool  # the flagged bills can be read at GET /compliance/gst-errors
+
+
+class FlaggedBillOut(BaseModel):
+    client_code: str
+    legal_name: str
+    supply_direction: str
+    voucher_type: str
+    invoice_no: str
+    invoice_date: str
+    counterparty_gstin: str
+    counterparty_name: str
+    taxable_value: str
+    grand_total: str
+    errors: list[str]
+
+
+class ClientUploadOut(BaseModel):
+    client_code: str
+    name: str
+    gstin: str
+    frequency: str
+    files: int
+    clean: int
+    exceptions: int
+    status: str
+    email: str
+    needs_reminder: bool  # nothing uploaded for the period
+
+
+class UploadStatusOut(BaseModel):
+    period: str
+    clients: list[ClientUploadOut]
+    counts: dict[str, int]
+
+
+class ClientOverviewOut(BaseModel):
+    client_code: str
+    name: str
+    gstin: str
+    frequency: str
+    upload: str
+    waiting: int
+    approved: int
+    rejected: int
+    held: int
+    gstr1: str
+    gstr3b: str
+    open_notices: int
+    priority: Literal["URGENT", "ATTENTION", "ON_TRACK", "DONE"]
+    action: str  # what to do next, as a code: REPLY_NOTICE, FILE_OVERDUE, CHASE_CLIENT, FIX_EXCEPTIONS, REVIEW_BILLS, FILE_RETURNS, WATCH_NOTICE, NOTHING
+    action_count: int  # the number the action refers to (held bills, bills to review, urgent notices)
+
+
+class PracticeOverviewOut(BaseModel):
+    period: str
+    fy: str
+    counts: dict[str, int]  # clients by priority
+    gstr1_filed: int
+    gstr3b_filed: int
+    clients: list[ClientOverviewOut]

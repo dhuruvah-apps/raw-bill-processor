@@ -4,7 +4,7 @@ The bill processor can be driven over HTTP, so a web or mobile front end, or a s
 does. It is a FastAPI application under `/api/v1`. The desktop app is unchanged and calls the same functions.
 
 !!! note "Status"
-    Built so far: **system, auth, users, settings, master data, bills, exceptions and jobs**. GSTR-1, compliance, the
+    Built so far: **system, auth, users, settings, master data, bills, exceptions, GSTR-1, compliance and jobs**. The
     filing tracker, notifications and exports are added group by group (see the end of this page).
 
 ## Running it
@@ -81,6 +81,55 @@ A role may do everything the ones before it may. The last active admin cannot be
 | **bills** | `GET /bills` (filters, paging), `GET /bills/summary`, `GET /bills/{hash}`, `GET /bills/{hash}/source` (the original file), `PATCH /bills/{hash}` (correct), `POST /bills/{hash}/decision` (approve or reject), `POST /bills/queue`; jobs: `POST /bills/process`, `POST /bills/retry` |
 | **jobs** (operator) | `GET /jobs`, `GET /jobs/{id}` |
 | **exceptions** | `GET /exceptions/summary`, `/bills`, `/files`, `/targets`; originals at `GET /exceptions/bills/{client}/{hash}/source` and `GET /exceptions/files/{client}/source?source_file=`; operator actions: `POST /exceptions/bills/{client}/{hash}/release`, `/move`, `/discard` and `POST /exceptions/files/{client}/discard` |
+| **gstr1** | `GET /gstr1` (overview), `POST /gstr1/refresh`, `POST /gstr1/freeze`, `POST /gstr1/nil`, `POST /gstr1/{client}/notes`, `POST /gstr1/{client}/iff` (file upload), `GET /gstr1/{client}/files/json|review` |
+| **compliance** | `POST /compliance/gst-errors/check`, `GET /compliance/gst-errors`, `GET /compliance/gst-errors/file`, `POST /compliance/uploads/scan`, `GET /compliance/overview`, `GET /compliance/overview/export` |
+
+### Compliance
+
+- **GST error check:** `POST /compliance/gst-errors/check` (operator) checks every client's approved bills and rewrites
+  the sales and purchase files the returns are built from, so it is a write and takes its turn on the lock. Bills not
+  approved yet are left out and counted. `GET /compliance/gst-errors` then lists the flagged bills with what is wrong
+  with each (`errors`), and `/gst-errors/file` downloads them as a CSV.
+- **Uploads:** `POST /compliance/uploads/scan` (operator) looks in each client's folder and reports who has uploaded;
+  `needs_reminder` marks clients with nothing uploaded. It rewrites the follow-up list the reminder emails use.
+- **Practice overview:** `GET /compliance/overview` gives every client's upload status, review counts, held bills,
+  GSTR-1 and GSTR-3B status and open notices, with a `priority` (`URGENT`, `ATTENTION`, `ON_TRACK`, `DONE`) and the
+  next step as a code (`REPLY_NOTICE`, `FILE_OVERDUE`, `CHASE_CLIENT`, `FIX_EXCEPTIONS`, `REVIEW_BILLS`,
+  `FILE_RETURNS`, `WATCH_NOTICE`, `NOTHING`) with a count, most urgent first. Building it refreshes the filing register,
+  so while a background job has the files it answers **409** and can be retried. `/overview/export` is the same table
+  as an Excel sheet.
+
+The GSTR-2B reconciliation and the GSTR-3B and challan summaries are still parked, as in the desktop app, so they are
+not in the API yet.
+
+### GSTR-1
+
+`GET /gstr1?period=11-2026` lists every client with its status (`BLOCKED`, `CHANGED`, `NO_SALES`, `READY`,
+`QUARTERLY` or `FROZEN`, most urgent first), totals, `can_freeze`, and for a blocked client a list of `blockers`
+(`held_bills`, `gst_errors`, `notes_need_answer`, `sales_file`, `turnover_band_missing`, `iff_file_missing`). It only
+reads what the last check left; `POST /gstr1/refresh` checks the approved bills again first (this rewrites each client's
+sales file) and returns the same overview.
+
+- **Freeze** with `POST /gstr1/freeze` and `{"client_codes": [...], "confirm_no_unsupported_supplies": true}`. The
+  confirmation is a **required** field, and only `true` is accepted: it is the operator's declaration that the period
+  has no exports, SEZ supplies, nil-rated or exempt supplies, reverse charge, advances, amendments, receipt, payment
+  or refund vouchers, or delivery challans. Send it only when a person has actually confirmed it; it is recorded in the
+  snapshot with their name. The response lists `frozen` clients and `skipped` ones with the reason (nothing is forced
+  through).
+- **Missing document numbers:** a client with gaps in its numbering is frozen only when you also list it in
+  `cancelled_numbers_confirmed_for`, after the operator has confirmed the missing numbers were cancelled. The gaps are in
+  the client's `gaps`.
+- **Nil return:** `POST /gstr1/nil` needs both `confirm_no_unsupported_supplies` and `confirm_no_sales`, and works only
+  for a client with no approved sales.
+- **Notes:** `unplaced_notes` lists credit and debit notes to unregistered buyers that need an answer. Answer them with
+  `POST /gstr1/{client}/notes` (`against_b2cl`: the invoice was above Rs 1,00,000 and to another state).
+- **IFF file** (quarterly clients): upload the `.json` filed on the portal in month 1 or 2, while preparing the last
+  month of the quarter, so those invoices and notes are not reported twice.
+- **Downloads:** `GET /gstr1/{client}/files/json` is the file for the GST portal, and `/review` its Excel copy.
+
+!!! warning
+    The GSTR-1 JSON is built from the approved bills and is untested against the GST portal. Have your CA review it
+    before filing, as with the desktop app.
 
 ### Exceptions
 
@@ -152,8 +201,7 @@ Every sign-in (and refusal), user change, settings change, master-data change an
 
 ## Still to come
 
-In this order: **GSTR-1**, **compliance**
-(hygiene, upload status, practice overview, GSTR-2B, GSTR-3B), the **filing tracker** and notices,
+In this order: the **filing tracker** and notices,
 **notifications** (reminders, Gmail fetch) and **exports** (Tally). The Gmail fetch will use the same job mechanism. Moving the desktop app onto the API, sign-in through an
 identity provider (OpenID Connect) with two-factor, and several practices in one deployment are later steps; the
 user store sits behind a small interface and every user already carries a `practice`, so they can be added without
