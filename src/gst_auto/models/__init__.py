@@ -42,8 +42,9 @@ from gst_auto.models.compliance import (
 )
 from gst_auto.models.export import TallyFile
 from gst_auto.models.gstr1 import Gstr1Doc, Gstr1Line, HsnRules, IffFile, SeriesRange
+from gst_auto.models.gstr2b import Recon2bClient, Recon2bReport
 from gst_auto.models.job import Job, JobStatus
-from gst_auto.models.mail import FetchResult, ReminderResult, ReminderTarget, UnmatchedEmail
+from gst_auto.models.mail import FetchResult, ReminderResult, ReminderTarget, UnmatchedEmail, VendorReminderTarget
 from gst_auto.models.master import Dataset, ImportResult
 from gst_auto.models.oidc import OidcConfig, OidcEndpoints, OidcIdentity
 from gst_auto.models.scoring import BillScore, ExpectedBill, FieldResult, ScoreReport
@@ -86,6 +87,8 @@ __all__ = [
     "OidcIdentity",
     "PracticeOverview",
     "PreparedEdit",
+    "Recon2bClient",
+    "Recon2bReport",
     "ReminderResult",
     "ReminderTarget",
     "ReviewCounts",
@@ -100,6 +103,7 @@ __all__ = [
     "UnmatchedEmail",
     "UploadStatusReport",
     "User",
+    "VendorReminderTarget",
     "as_number",
     "as_text",
     "parse_items",

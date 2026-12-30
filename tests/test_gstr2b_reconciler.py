@@ -347,3 +347,133 @@ def test_missing_master_csv_raises(workspace: Workspace) -> None:
 
     with pytest.raises(FileNotFoundError):
         rec.run_step6_reconciliation(PERIOD)
+
+
+# ---------- the result, read back ----------
+def test_the_run_returns_where_each_client_stands_and_the_same_can_be_read_back_later(env: Env) -> None:
+    write_purchases(env, book("INV-1"), book("INV-2", V2), book("INV-3", V3))
+    write_2b(env.g2b_dir, [supplier(V1, inv_2b("INV-1")), supplier(V2, inv_2b("INV-2", igst=100.0, taxable=555.0))])
+    assert rec.load_report(PERIOD) is None  # not run yet
+
+    report = rec.run_step6_reconciliation(PERIOD)
+
+    [client] = report.clients
+    assert (client.client_code, client.gstin, client.status) == ("C999", GSTIN, "REVIEW(2_items)")
+    assert (client.books_itc, client.gstr2b_itc, client.eligible_itc, client.held_itc) == (540.0, 280.0, 280.0, 260.0)
+    assert (client.matched, client.value_tax_mismatches, client.in_books_not_in_2b, client.in_2b_not_in_books) == (1, 1, 1, 0)
+    assert report.vendor_followups == 2
+    assert rec.load_report(PERIOD) == report
+
+
+def test_a_client_is_read_invoice_by_invoice_and_its_workbook_is_found(env: Env) -> None:
+    assert rec.load_client_recon(PERIOD, "C999") is None and rec.recon_report_path(PERIOD, "C999") is None
+    write_purchases(env, book("INV-1"), book("INV-3", V3))
+    write_2b(env.g2b_dir, [supplier(V1, inv_2b("INV-1"))])
+    rec.run_step6_reconciliation(PERIOD)
+
+    rows = rec.load_client_recon(PERIOD, "c999")
+
+    assert rows is not None
+    by_invoice = {row["invoice_no"]: row for row in rows}
+    assert by_invoice["INV-1"]["recon_status"] == "EXACT_MATCH" and by_invoice["INV-1"]["claimable_itc_3b"] == 180.0
+    assert by_invoice["INV-3"]["recon_status"] == "IN_BOOKS_NOT_IN_2B" and by_invoice["INV-3"]["tax_books"] == 180.0
+    assert rec.recon_report_path(PERIOD, "C999") == env.recon_xlsx
+
+
+def test_an_unknown_client_is_reported_as_such(env: Env) -> None:
+    for call in (rec.list_gstr2b_files, rec.load_client_recon, rec.recon_report_path):
+        with pytest.raises(ValueError, match="no client 'C000'"):
+            call(PERIOD, "C000")
+
+
+# ---------- putting a GSTR-2B in ----------
+def portal_json(*suppliers: dict[str, Any], gstin: str = GSTIN, period: str = FP, **extra: object) -> bytes:
+    """A GSTR-2B as the portal gives it: the GSTIN and period are in the file."""
+    return json.dumps({"data": {"gstin": gstin, "rtnprd": period, "docdata": {"b2b": list(suppliers), "cdnr": []}, **extra}}).encode()
+
+
+def test_a_portal_file_is_stored_under_a_fixed_name_and_the_reconciliation_reads_it(env: Env) -> None:
+    write_purchases(env, book("INV-1"))
+
+    saved = rec.save_gstr2b_file(PERIOD, "c999", "Downloads/GSTR2B 112026 (3).JSON", portal_json(supplier(V1, inv_2b("INV-1"))))
+
+    assert saved == env.g2b_dir / f"GSTR2B_{GSTIN}_{FP}.json"
+    assert rec.list_gstr2b_files(PERIOD, "C999") == [saved]
+    assert [path.name for path in env.g2b_dir.iterdir()] == [saved.name]  # nothing is left behind
+    assert rec.run_step6_reconciliation(PERIOD).clients[0].status == "RECONCILED_100%"
+
+
+def test_a_second_upload_is_refused_unless_it_replaces_what_is_there(env: Env) -> None:
+    first = rec.save_gstr2b_file(PERIOD, "C999", "a.json", portal_json(supplier(V1, inv_2b("INV-1"))))
+    (env.g2b_dir / "by-hand.xlsx").write_bytes(b"x")  # a file somebody put there
+
+    with pytest.raises(rec.Gstr2bFileExists) as refused:
+        rec.save_gstr2b_file(PERIOD, "C999", "b.json", portal_json(supplier(V1, inv_2b("INV-9"))))
+    assert sorted(refused.value.names) == sorted([first.name, "by-hand.xlsx"])
+    assert [row["invoice_no"] for row in rec.parse_gstr2b_json(first).to_dict("records")] == ["INV-1"]
+
+    second = rec.save_gstr2b_file(PERIOD, "C999", "b.json", portal_json(supplier(V1, inv_2b("INV-9"))), replace=True)
+
+    assert rec.list_gstr2b_files(PERIOD, "C999") == [second]  # the earlier files are gone, so no invoice counts twice
+
+
+@pytest.mark.parametrize(
+    ("name", "content", "message"),
+    [
+        ("a.json", portal_json(gstin="29AABCB2222B1Z2"), "is for 29AABCB2222B1Z2, not 33AABCT1234D1Z1"),
+        ("a.json", portal_json(period="102026"), "period 10-2026, not 11-2026"),
+        ("a.json", b"not json at all", "not valid JSON"),
+        ("a.json", b"\xff\xfe\x00bad bytes", "not valid JSON"),
+        ("a.json", json.dumps({"data": {"gstin": GSTIN}}).encode(), "does not look like a GSTR-2B"),
+        ("a.json", json.dumps([1, 2]).encode(), "does not look like a GSTR-2B"),
+        ("a.json", json.dumps({"data": {"docdata": {"b2b": [{"ctin": V1, "inv": [{"items": "x"}]}]}}}).encode(), "not in the layout"),
+        ("a.pdf", b"%PDF", "A GSTR-2B file is"),
+        ("noextension", b"{}", "A GSTR-2B file is"),
+        ("a.xlsx", b"this is not a workbook", "could not be read as an Excel"),
+    ],
+)
+def test_a_file_that_is_not_this_clients_gstr2b_for_this_period_is_refused_and_leaves_nothing(env: Env, name: str, content: bytes, message: str) -> None:
+    with pytest.raises(ValueError, match=message):
+        rec.save_gstr2b_file(PERIOD, "C999", name, content)
+
+    assert rec.list_gstr2b_files(PERIOD, "C999") == []
+    assert not env.g2b_dir.exists() or list(env.g2b_dir.iterdir()) == []
+
+
+def test_a_refused_replacement_keeps_the_files_already_there(env: Env) -> None:
+    first = rec.save_gstr2b_file(PERIOD, "C999", "a.json", portal_json(supplier(V1, inv_2b("INV-1"))))
+
+    with pytest.raises(ValueError, match="not valid JSON"):
+        rec.save_gstr2b_file(PERIOD, "C999", "b.json", b"nope", replace=True)
+
+    assert rec.list_gstr2b_files(PERIOD, "C999") == [first]
+
+
+def test_an_excel_without_the_suppliers_columns_is_refused_and_one_with_them_is_taken(env: Env, tmp_path: Path) -> None:
+    wrong, right, partial = tmp_path / "wrong.xlsx", tmp_path / "right.xlsx", tmp_path / "partial.xlsx"
+    pd.DataFrame({"a": [1]}).to_excel(wrong, index=False)
+    pd.DataFrame({"GSTIN of supplier": [V1], "Invoice number": ["INV-1"]}).to_excel(partial, index=False)
+    pd.DataFrame({
+        "GSTIN of supplier": [V1], "Trade/Legal name": ["Vendor"], "Invoice number": ["INV-1"], "Invoice date": ["05-11-2026"],
+        "Taxable value (₹)": [1000.0], "Integrated tax (₹)": [180.0], "Central tax (₹)": [0.0], "State/UT tax (₹)": [0.0], "Cess (₹)": [0.0],
+        "Invoice value (₹)": [1180.0], "ITC Availability": ["Yes"],
+    }).to_excel(right, index=False)
+
+    with pytest.raises(ValueError, match="does not look like a GSTR-2B"):
+        rec.save_gstr2b_file(PERIOD, "C999", "wrong.xlsx", wrong.read_bytes())
+    with pytest.raises(ValueError, match="lacks a column"):
+        rec.save_gstr2b_file(PERIOD, "C999", "partial.xlsx", partial.read_bytes())
+    saved = rec.save_gstr2b_file(PERIOD, "C999", "right.xlsx", right.read_bytes())
+
+    assert saved.name == f"GSTR2B_{GSTIN}_{FP}.xlsx"
+    assert rec.load_gstr2b_folder(env.g2b_dir)["invoice_no"].tolist() == ["INV-1"]
+
+
+def test_a_file_can_be_removed_by_name_and_only_a_file_that_is_there(env: Env) -> None:
+    saved = rec.save_gstr2b_file(PERIOD, "C999", "a.json", portal_json())
+
+    with pytest.raises(ValueError, match=r"no GSTR-2B file '\.\./x'"):
+        rec.delete_gstr2b_file(PERIOD, "C999", "../x")
+    rec.delete_gstr2b_file(PERIOD, "C999", saved.name)
+
+    assert rec.list_gstr2b_files(PERIOD, "C999") == []

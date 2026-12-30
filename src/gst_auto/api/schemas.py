@@ -713,6 +713,101 @@ class FetchGmailIn(BaseModel):
     include_read: bool = Field(default=False, description="Also look at emails already marked as read. Emails already fetched are never saved twice.")
 
 
+class VendorReminderTargetOut(BaseModel):
+    client_code: str
+    client_name: str
+    client_gstin: str
+    supplier_gstin: str
+    supplier_name: str
+    supplier_email: str
+    invoices: int
+    itc_at_risk: float
+    action: Literal["SEND", "NO_EMAIL", "ALREADY_SENT"]
+
+
+class VendorReminderPlanOut(BaseModel):
+    period: str
+    to_send: int
+    no_email: int
+    already_sent: int
+    targets: list[VendorReminderTargetOut]
+
+
+class SendVendorRemindersIn(BaseModel):
+    confirm: Literal[True] = Field(description="Must be true: the emails go to the clients' vendors.")
+    cc_client: bool = Field(default=False, description="Copy each client on the email to its vendor.")
+
+
+# ---------- GSTR-2B ----------
+Recon2bStatus = Literal[
+    "EXACT_MATCH", "FUZZY_TOLERANCE_MATCH", "VALUE_OR_TAX_MISMATCH", "INELIGIBLE_IN_2B", "IN_BOOKS_NOT_IN_2B", "IN_2B_NOT_IN_BOOKS",
+]
+
+
+class Recon2bClientOut(BaseModel):
+    client_code: str
+    name: str
+    gstin: str
+    frequency: str
+    status: str  # NO_BOOKS_OR_2B, MISSING_2B_FILE, RECONCILED_100% or REVIEW(n_items)
+    books_itc: float
+    gstr2b_itc: float
+    eligible_itc: float = Field(description="What the reconciliation treats as claimable: a working figure to check, not advice on what to claim.")
+    held_itc: float
+    igst_claimable: float
+    cgst_claimable: float
+    sgst_claimable: float
+    cess_claimable: float
+    matched: int
+    in_books_not_in_2b: int
+    value_tax_mismatches: int
+    in_2b_not_in_books: int
+
+
+class Recon2bTotalsOut(BaseModel):
+    books_itc: float
+    gstr2b_itc: float
+    eligible_itc: float
+    held_itc: float
+
+
+class Recon2bReportOut(BaseModel):
+    period: str
+    reconciled: bool = Field(description="False when the reconciliation has not been run for the period.")
+    totals: Recon2bTotalsOut
+    vendor_followups: int = Field(description="Vendor invoices that are missing from GSTR-2B or differ, to chase.")
+    clients: list[Recon2bClientOut]
+
+
+class Recon2bRowOut(BaseModel):
+    supplier_gstin: str
+    supplier_name: str
+    invoice_no: str
+    invoice_date: str
+    status: Recon2bStatus
+    ims_action: str = Field(description="What the reconciliation suggests doing in the portal's IMS, as a code; a suggestion for a person to check.")
+    taxable_books: float
+    taxable_2b: float
+    tax_books: float
+    tax_2b: float
+    tax_difference: float = Field(description="Tax in the books minus tax in GSTR-2B.")
+    claimable_itc: float
+    igst_claimable: float
+    cgst_claimable: float
+    sgst_claimable: float
+    cess_claimable: float
+
+
+class Recon2bPage(BaseModel):
+    total: int
+    items: list[Recon2bRowOut]
+
+
+class Gstr2bFileOut(BaseModel):
+    name: str
+    size_bytes: int
+
+
 # ---------- exports ----------
 class TallyFileOut(BaseModel):
     client_code: str

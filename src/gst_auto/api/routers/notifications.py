@@ -7,10 +7,19 @@ from fastapi import APIRouter, HTTPException, Response, status
 from gst_auto.api.deps import Jobs, Operator
 from gst_auto.api.params import Period, resolve_period
 from gst_auto.api.routers.jobs import submit_job
-from gst_auto.api.schemas import FetchGmailIn, JobOut, ReminderPlanOut, ReminderTargetOut, SendRemindersIn
+from gst_auto.api.schemas import (
+    FetchGmailIn,
+    JobOut,
+    ReminderPlanOut,
+    ReminderTargetOut,
+    SendRemindersIn,
+    SendVendorRemindersIn,
+    VendorReminderPlanOut,
+    VendorReminderTargetOut,
+)
 from gst_auto.core.mail import gmail_credentials
-from gst_auto.models import ReminderTarget
-from gst_auto.notify import fetch_gmail_attachments, send_reminders
+from gst_auto.models import ReminderTarget, VendorReminderTarget
+from gst_auto.notify import fetch_gmail_attachments, send_reminders, send_vendor_reminders
 
 router = APIRouter(prefix="/notifications", tags=["notifications"])
 logger = logging.getLogger(__name__)
@@ -103,3 +112,58 @@ def fetch_gmail(body: FetchGmailIn, operator: Operator, jobs: Jobs, response: Re
         }
 
     return submit_job(jobs, response, "fetch-gmail", operator.username, work)
+
+
+# ---------- vendors ----------
+def _vendor_target_out(target: VendorReminderTarget) -> VendorReminderTargetOut:
+    return VendorReminderTargetOut(
+        client_code=target.client_code, client_name=target.client_name, client_gstin=target.client_gstin, supplier_gstin=target.supplier_gstin,
+        supplier_name=target.supplier_name, supplier_email=target.supplier_email, invoices=target.invoices, itc_at_risk=target.itc_at_risk,
+        action=_action(target.action),
+    )
+
+
+def _vendor_plan(period: str) -> list[VendorReminderTarget]:
+    try:
+        return send_vendor_reminders.plan_vendor_reminders(period)
+    except FileNotFoundError as exc:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            {"code": "reconcile_needed", "message": f"There is no vendor follow-up list for {period}. Run POST /gstr2b/reconcile first."},
+        ) from exc
+
+
+@router.get("/vendor-reminders", response_model=VendorReminderPlanOut)
+def vendor_reminder_plan(_: Operator, period: Period = None) -> VendorReminderPlanOut:
+    """Which vendors would be emailed about invoices a client booked that GSTR-2B does not show or shows differently, one per
+    client and vendor, and which would be skipped (no e-mail address in the vendor master data, or already emailed for this
+    period). It uses the list the last GSTR-2B reconciliation made. Sends and writes nothing."""
+    chosen = _period(period)
+    targets = _vendor_plan(chosen)
+    return VendorReminderPlanOut(
+        period=chosen,
+        to_send=sum(target.action == send_vendor_reminders.SEND for target in targets),
+        no_email=sum(target.action == send_vendor_reminders.NO_EMAIL for target in targets),
+        already_sent=sum(target.action == send_vendor_reminders.ALREADY_SENT for target in targets),
+        targets=[_vendor_target_out(target) for target in targets],
+    )
+
+
+@router.post("/vendor-reminders/send", response_model=JobOut, status_code=status.HTTP_202_ACCEPTED)
+def send_vendor_itc_reminders(body: SendVendorRemindersIn, operator: Operator, jobs: Jobs, response: Response, period: Period = None) -> JobOut:
+    """Email the vendors on the plan who have an address and were not emailed for this period yet. These go to people outside
+    the practice, so check the plan first. It pauses between emails, so it runs as a job; poll GET /jobs/{id}. The result
+    lists `sent`, `skipped` and `failed`; a vendor whose email failed is tried again next time."""
+    chosen = _period(period)
+    _need_gmail()
+    if not any(target.action == send_vendor_reminders.SEND for target in _vendor_plan(chosen)):
+        raise HTTPException(status.HTTP_409_CONFLICT, {"code": "nothing_to_send", "message": f"No vendor needs a reminder for {chosen}."})
+
+    def work() -> dict[str, object]:
+        result = send_vendor_reminders.send_vendor_itc_reminders(chosen, cc_client=body.cc_client)
+        return {
+            "period": chosen, "sent": result.sent, "skipped": result.skipped,
+            "failed": [{"vendor": vendor, "reason": reason} for vendor, reason in result.failed],
+        }
+
+    return submit_job(jobs, response, "send-vendor-reminders", operator.username, work)

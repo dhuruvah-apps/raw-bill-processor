@@ -19,6 +19,7 @@ from gst_auto.api.routers import (
     exceptions,
     exports,
     gstr1,
+    gstr2b,
     jobs,
     master_data,
     notifications,
@@ -88,7 +89,7 @@ def create_app() -> FastAPI:
 
     for router in (
         system.router, auth.router, oidc.router, users.router, settings.router, master_data.router, bills.router, exceptions.router,
-        gstr1.router, compliance.router, tracker.router, notifications.router, exports.router, jobs.router,
+        gstr1.router, gstr2b.router, compliance.router, tracker.router, notifications.router, exports.router, jobs.router,
     ):
         app.include_router(router, prefix=API_PREFIX)
     return app

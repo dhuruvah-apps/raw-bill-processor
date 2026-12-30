@@ -2,22 +2,28 @@ import csv
 import logging
 import os
 import smtplib
-import ssl
 import sys
 import time
 from datetime import datetime
 from email.message import EmailMessage
+from pathlib import Path
 
 import pandas as pd
 
 from gst_auto.core import app_settings, data_paths, report_paths
-from gst_auto.core.log_config import setup_logging
-from gst_auto.core.mail import SMTP_HOST, SMTP_PORT, practice_name
+from gst_auto.core.log_config import audit, setup_logging
+from gst_auto.core.mail import gmail_credentials, open_smtp, practice_name
 from gst_auto.core.workspace import ENV_FILE
+from gst_auto.models import ReminderResult, VendorReminderTarget
 
 logger = logging.getLogger(__name__)
 VENDOR_MASTER_CSV = data_paths.data_file("vendor_master.csv")
 CLIENT_MASTER_CSV = data_paths.data_file("client_master.csv")
+
+# What a vendor reminder run does with each client and vendor pair
+SEND = "SEND"
+NO_EMAIL = "NO_EMAIL"
+ALREADY_SENT = "ALREADY_SENT"
 
 def load_env_if_needed() -> None:
     env_path = ENV_FILE
@@ -94,47 +100,104 @@ def format_invoice_lines(group_df: pd.DataFrame) -> str:
         )
     return "\n".join(lines)
 
-def send_vendor_itc_reminders(period: str | None = None, dry_run: bool = False, cc_client: bool = False) -> None:
+def _followup_file(period: str) -> Path:
+    path = report_paths.period_report(period, report_paths.GSTR2B, f"vendor_itc_followup_{period}.csv")
+    if not path.exists():
+        raise FileNotFoundError(f"Missing {path}. Run the GSTR-2B reconciliation for {period} first.")
+    return path
+
+
+def _read_followup(path: Path) -> pd.DataFrame:
+    return pd.read_csv(path, dtype={"supplier_gstin": str, "client_gstin": str, "invoice_no": str})
+
+
+def read_vendor_master() -> dict[str, dict[str, str]]:
+    """The vendors' names and e-mail addresses from vendor_master.csv. Reads only."""
+    vendors: dict[str, dict[str, str]] = {}
+    if VENDOR_MASTER_CSV.exists():
+        with open(VENDOR_MASTER_CSV, encoding="utf-8-sig") as f:
+            for row in csv.DictReader(f):
+                gstin = row.get("supplier_gstin", "").strip().upper()
+                if gstin:
+                    vendors[gstin] = {
+                        "supplier_gstin": gstin, "supplier_name": row.get("supplier_name", "").strip(),
+                        "supplier_email": row.get("supplier_email", "").strip(),
+                    }
+    return vendors
+
+
+def _already_notified(period: str) -> set[str]:
+    """The ``client GSTIN|vendor GSTIN`` pairs already emailed for the period."""
+    log_path = report_paths.period_report(period, report_paths.NOTIFICATIONS, f"sent_vendor_reminders_log_{period}.csv")
+    pairs: set[str] = set()
+    if log_path.exists():
+        with open(log_path, encoding="utf-8-sig") as lf:
+            for row in csv.DictReader(lf):
+                pairs.add(f"{row.get('client_gstin', '').strip().upper()}|{row.get('supplier_gstin', '').strip().upper()}")
+    return pairs
+
+
+def _decide(email: str, pair_key: str, already_sent: set[str]) -> str:
+    if not email or "@" not in email:
+        return NO_EMAIL
+    return ALREADY_SENT if pair_key in already_sent else SEND
+
+
+def plan_vendor_reminders(period: str | None = None) -> list[VendorReminderTarget]:
+    """Which vendors a reminder run would email for the period, one per client and vendor, and which it would skip and why.
+    Sends and writes nothing."""
+    period = period or app_settings.default_period()
+    frame = _read_followup(_followup_file(period))
+    if frame.empty:
+        return []
+    vendors = read_vendor_master()
+    already_sent = _already_notified(period)
+    targets: list[VendorReminderTarget] = []
+    for (c_code, c_name, c_gstin, s_gstin), group in frame.groupby(["client_code", "client_name", "client_gstin", "supplier_gstin"], dropna=False):
+        supplier = str(s_gstin).strip().upper()
+        client_gstin = str(c_gstin).strip().upper()
+        info = vendors.get(supplier, {})
+        email = info.get("supplier_email", "").strip()
+        name = info.get("supplier_name") or str(group["supplier_name"].iloc[0] or supplier).strip()
+        targets.append(VendorReminderTarget(
+            client_code=str(c_code), client_name=str(c_name), client_gstin=client_gstin, supplier_gstin=supplier, supplier_name=name,
+            supplier_email=email, invoices=len(group), itc_at_risk=round(float(group["tax_diff_books_minus_2b"].clip(lower=0).sum()), 2),
+            action=_decide(email, f"{client_gstin}|{supplier}", already_sent),
+        ))
+    return targets
+
+
+def send_vendor_itc_reminders(period: str | None = None, dry_run: bool = False, cc_client: bool = False) -> ReminderResult:
+    """Email each vendor about the invoices a client booked that GSTR-2B does not show or shows differently. A vendor is
+    emailed once per client and period. An email that fails is reported and not recorded, so the next run tries it again."""
     period = period or app_settings.default_period()
     load_env_if_needed()
-    sender_email = os.environ.get("GMAIL_SENDER", "").strip()
-    app_password = os.environ.get("GMAIL_APP_PASSWORD", "").replace(" ", "").strip()
+    sender_email, app_password = gmail_credentials()
 
     if not dry_run and (not sender_email or not app_password):
         raise RuntimeError("Set GMAIL_SENDER and GMAIL_APP_PASSWORD in .env or environment variables first.")
 
-    followup_path = report_paths.period_report(period, report_paths.GSTR2B, f"vendor_itc_followup_{period}.csv")
-    if not followup_path.exists():
-        raise FileNotFoundError(
-            f"Missing {followup_path}. Run 'python step6_2b_reconciler.py {period}' first."
-        )
-
-    df = pd.read_csv(followup_path, dtype={"supplier_gstin": str, "client_gstin": str, "invoice_no": str})
+    followup_path = _followup_file(period)
+    df = _read_followup(followup_path)
     if df.empty:
         logger.info("No vendor discrepancies found in %s.", followup_path.name)
-        return
+        return ReminderResult(0, 0)
 
     vendor_map = sync_and_load_vendor_master(df)
     client_cc_map = load_client_cc_map() if cc_client else {}
 
     log_path = report_paths.period_report(period, report_paths.NOTIFICATIONS, f"sent_vendor_reminders_log_{period}.csv")
-    already_sent: set[str] = set()
-    if log_path.exists():
-        with open(log_path, encoding="utf-8-sig") as lf:
-            for row in csv.DictReader(lf):
-                key = f"{row.get('client_gstin', '').strip().upper()}|{row.get('supplier_gstin', '').strip().upper()}"
-                already_sent.add(key)
+    already_sent = _already_notified(period)
 
     grouped = df.groupby(["client_code", "client_name", "client_gstin", "supplier_gstin"], dropna=False)
 
-    context = ssl.create_default_context()
     server: smtplib.SMTP_SSL | None = None
     if not dry_run:
-        server = smtplib.SMTP_SSL(SMTP_HOST, SMTP_PORT, context=context)
-        server.login(sender_email, app_password)
+        server = open_smtp(sender_email, app_password)
 
     sent_count = 0
     skipped_count = 0
+    failed: list[tuple[str, str]] = []
 
     try:
         log_exists = log_path.exists()
@@ -200,7 +263,12 @@ def send_vendor_itc_reminders(period: str | None = None, dry_run: bool = False, 
                         to_email, c_code, s_gstin, len(group), f"{itc_at_risk:,.2f}",
                     )
                 elif server is not None:
-                    server.send_message(msg)
+                    try:
+                        server.send_message(msg)
+                    except (smtplib.SMTPException, OSError) as exc:
+                        logger.error("[FAILED] Client %s -> Vendor %s <%s>: %s", c_code, s_gstin, to_email, exc)
+                        failed.append((f"{c_code} -> {s_name} ({s_gstin})", str(exc)))
+                        continue
                     writer.writerow({
                         "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
                         "client_code": c_code,
@@ -221,7 +289,10 @@ def send_vendor_itc_reminders(period: str | None = None, dry_run: bool = False, 
         if server:
             server.quit()
 
-    logger.info("Done! Vendor Emails Sent: %s | Skipped: %s", sent_count, skipped_count)
+    logger.info("Done! Vendor Emails Sent: %s | Skipped: %s%s", sent_count, skipped_count, f" | Failed: {len(failed)}" if failed else "")
+    if not dry_run:
+        audit("vendor reminders sent", period=period, sent=sent_count, skipped=skipped_count, failed=len(failed))
+    return ReminderResult(sent_count, skipped_count, failed)
 
 def main() -> None:
     setup_logging()

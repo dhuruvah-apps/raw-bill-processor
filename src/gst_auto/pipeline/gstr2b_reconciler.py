@@ -2,22 +2,34 @@ import csv
 import json
 import logging
 import re
+import secrets
 import sys
 from pathlib import Path
-from typing import Any, TypedDict
+from typing import Any, TypedDict, cast
 
 import pandas as pd
 
 from gst_auto.core import app_settings, data_paths, report_paths
 from gst_auto.core.exceptions_util import clear_report_csv, clear_stage_issue, record_stage_issue
-from gst_auto.core.log_config import setup_logging
+from gst_auto.core.log_config import audit, setup_logging
 from gst_auto.core.periods import financial_year
 from gst_auto.core.workspace import CLIENTS_DIR
+from gst_auto.models import Recon2bClient, Recon2bReport
 
 BASE_DIR = CLIENTS_DIR
 logger = logging.getLogger(__name__)
 MASTER_CSV = data_paths.data_file("client_master.csv")
 GSTR2B_ISSUE = "gstr2b_recon_issue"
+UPLOAD_EXTENSIONS = (".json", ".xlsx", ".xls")
+NOT_A_GSTR2B = "This does not look like a GSTR-2B from the GST portal (the JSON needs data.docdata; the Excel needs the 'GSTIN of supplier' and 'Invoice number' columns)."
+
+
+class Gstr2bFileExists(Exception):
+    """A client already has GSTR-2B files for the period; `names` are their file names."""
+
+    def __init__(self, names: list[str]) -> None:
+        super().__init__(f"GSTR-2B file(s) already there: {', '.join(names)}.")
+        self.names = names
 
 
 class Gstr2bRow(TypedDict):
@@ -169,9 +181,9 @@ def parse_gstr2b_json(json_path: Path) -> pd.DataFrame:
 
 def parse_gstr2b_excel(xlsx_path: Path) -> pd.DataFrame:
     """Parses portal-downloaded GSTR-2B Excel ('B2B' sheet)."""
-    xl = pd.ExcelFile(xlsx_path)
-    sheet = next((s for s in xl.sheet_names if "b2b" in str(s).lower()), xl.sheet_names[0])
-    df = pd.read_excel(xlsx_path, sheet_name=sheet)
+    with pd.ExcelFile(xlsx_path) as xl:  # closed again, so the file can be moved or removed on Windows
+        sheet = next((s for s in xl.sheet_names if "b2b" in str(s).lower()), xl.sheet_names[0])
+        df = pd.read_excel(xl, sheet_name=sheet)
     df.columns = [str(c).strip().lower() for c in df.columns]
 
     col_map = {
@@ -379,7 +391,8 @@ def make_consolidated_2b_row(
         "in_2b_not_in_books": unbooked_2b_cnt,
     }
 
-def run_step6_reconciliation(period: str | None = None) -> None:
+def run_step6_reconciliation(period: str | None = None) -> Recon2bReport:
+    """Match each client's purchase books to its GSTR-2B and write the reports. Returns where every client stands."""
     if not MASTER_CSV.exists():
         raise FileNotFoundError(f"Missing {MASTER_CSV}. Ensure client_master.csv exists.")
 
@@ -392,6 +405,9 @@ def run_step6_reconciliation(period: str | None = None) -> None:
 
     with open(MASTER_CSV, encoding="utf-8-sig") as f:
         clients = list(csv.DictReader(f))
+    if not clients:
+        logger.info("There are no clients in %s, so there is nothing to reconcile.", MASTER_CSV.name)
+        return Recon2bReport(period, [], 0)
 
     for client in clients:
         code = client.get("client_code", "").strip().upper()
@@ -532,14 +548,192 @@ def run_step6_reconciliation(period: str | None = None) -> None:
     )
     logger.info("[Saved] Consolidated 20-client 2B summary exported to: %s", summary_csv_path)
 
+    followup_count = 0
     if vendor_followups:
         followup_csv = report_paths.period_report(period, report_paths.GSTR2B, f"vendor_itc_followup_{period}.csv")
         all_issues_df = pd.concat(vendor_followups, ignore_index=True)
         all_issues_df.to_csv(followup_csv, index=False)
-        logger.warning("[Vendor Follow-Up] %s mismatched/missing vendor invoices -> %s", len(all_issues_df), followup_csv)
+        followup_count = len(all_issues_df)
+        logger.warning("[Vendor Follow-Up] %s mismatched/missing vendor invoices -> %s", followup_count, followup_csv)
     else:
         clear_report_csv(report_paths.period_report(period, report_paths.GSTR2B, f"vendor_itc_followup_{period}.csv"))
         logger.info("[All Clear] Zero vendor mismatches across all reconciled clients!")
+    audit("gstr2b reconciliation", period=period, clients=len(consolidated_rows), vendor_followups=followup_count)
+    return Recon2bReport(period, [_client_from_row(row) for row in consolidated_rows], followup_count)
+
+
+def _client_from_row(row: Consolidated2bRow) -> Recon2bClient:
+    return Recon2bClient(
+        client_code=row["client_code"], name=row["legal_name"], gstin=row["gstin"], frequency=row["filing_frequency"], status=row["status"],
+        books_itc=row["books_itc"], gstr2b_itc=row["gstr2b_itc"], eligible_itc=row["eligible_3b_itc"], held_itc=row["held_itc_at_risk"],
+        igst_claimable=row["igst_claimable"], cgst_claimable=row["cgst_claimable"], sgst_claimable=row["sgst_claimable"],
+        cess_claimable=row["cess_claimable"], matched=row["matched_invoices"], in_books_not_in_2b=row["in_books_not_in_2b"],
+        value_tax_mismatches=row["value_tax_mismatches"], in_2b_not_in_books=row["in_2b_not_in_books"],
+    )
+
+
+def _number(value: object) -> float:
+    try:
+        return float(str(value).replace(",", "").strip() or 0)
+    except ValueError:
+        return 0.0
+
+
+def load_report(period: str) -> Recon2bReport | None:
+    """What the last reconciliation for the period found, or None when it has not been run. Reads only."""
+    summary = report_paths.period_report(period, report_paths.GSTR2B, f"gstr2b_consolidated_summary_{period}.csv")
+    if not summary.exists():
+        return None
+    with open(summary, encoding="utf-8-sig", newline="") as handle:
+        rows = list(csv.DictReader(handle))
+    followup = report_paths.period_report(period, report_paths.GSTR2B, f"vendor_itc_followup_{period}.csv")
+    followups = 0
+    if followup.exists():
+        with open(followup, encoding="utf-8-sig", newline="") as handle:
+            followups = sum(1 for _ in csv.DictReader(handle))
+    clients = [
+        Recon2bClient(
+            client_code=row.get("client_code", ""), name=row.get("legal_name", ""), gstin=row.get("gstin", ""),
+            frequency=row.get("filing_frequency", ""), status=row.get("status", ""), books_itc=_number(row.get("books_itc")),
+            gstr2b_itc=_number(row.get("gstr2b_itc")), eligible_itc=_number(row.get("eligible_3b_itc")),
+            held_itc=_number(row.get("held_itc_at_risk")), igst_claimable=_number(row.get("igst_claimable")),
+            cgst_claimable=_number(row.get("cgst_claimable")), sgst_claimable=_number(row.get("sgst_claimable")),
+            cess_claimable=_number(row.get("cess_claimable")), matched=int(_number(row.get("matched_invoices"))),
+            in_books_not_in_2b=int(_number(row.get("in_books_not_in_2b"))), value_tax_mismatches=int(_number(row.get("value_tax_mismatches"))),
+            in_2b_not_in_books=int(_number(row.get("in_2b_not_in_books"))),
+        )
+        for row in rows
+    ]
+    return Recon2bReport(period, clients, followups)
+
+
+# ---------- one client's files ----------
+def find_client(client_code: str) -> tuple[str, str, str]:
+    """``(code, GSTIN, name)`` of a client. Raises FileNotFoundError without master data and ValueError for an unknown code."""
+    if not MASTER_CSV.exists():
+        raise FileNotFoundError(f"Missing {MASTER_CSV}. Ensure client_master.csv exists.")
+    wanted = client_code.strip().upper()
+    with open(MASTER_CSV, encoding="utf-8-sig") as f:
+        for client in csv.DictReader(f):
+            if client.get("client_code", "").strip().upper() == wanted and client.get("gstin", "").strip():
+                return wanted, client["gstin"].strip().upper(), client.get("legal_name", "").strip()
+    raise ValueError(f"There is no client '{client_code.strip()}'.")
+
+
+def _period_dir(code: str, gstin: str, period: str) -> Path:
+    return BASE_DIR / f"{code}_{gstin}" / financial_year(period) / period
+
+
+def list_gstr2b_files(period: str, client_code: str) -> list[Path]:
+    """The GSTR-2B files the reconciliation reads for the client and period (every visible file in its input folder)."""
+    code, gstin, _ = find_client(client_code)
+    folder = _period_dir(code, gstin, period) / "05_GSTR2B_Input"
+    if not folder.is_dir():
+        return []
+    return sorted(path for path in folder.iterdir() if path.is_file() and not path.name.startswith("."))
+
+
+def validate_gstr2b_file(path: Path, gstin: str, period: str) -> None:
+    """Raise ValueError saying what is wrong when `path` is not the GSTR-2B of this client for this period. Only the portal's
+    JSON carries the GSTIN and period, so only it can be checked for both."""
+    if path.suffix.lower() == ".json":
+        try:
+            raw = cast("object", json.loads(path.read_text(encoding="utf-8-sig")))
+        except ValueError as exc:  # includes bad UTF-8 and bad JSON
+            raise ValueError("The file is not valid JSON.") from exc
+        document = cast("dict[str, object]", raw) if isinstance(raw, dict) else {}
+        inner = document.get("data", document)
+        data = cast("dict[str, object]", inner) if isinstance(inner, dict) else {}
+        if not isinstance(data.get("docdata"), dict):
+            raise ValueError(NOT_A_GSTR2B)
+        file_gstin = str(data.get("gstin", "")).strip().upper()
+        if file_gstin and file_gstin != gstin:
+            raise ValueError(f"This GSTR-2B is for {file_gstin}, not {gstin}.")
+        file_period = str(data.get("rtnprd", "")).strip()
+        if file_period and file_period != period.replace("-", ""):
+            raise ValueError(f"This GSTR-2B is for the period {file_period[:2]}-{file_period[2:]}, not {period}.")
+        try:
+            parse_gstr2b_json(path)
+        except (TypeError, ValueError, AttributeError) as exc:
+            raise ValueError("The invoices in this GSTR-2B are not in the layout the portal's JSON has.") from exc
+        return
+    try:
+        frame = parse_gstr2b_excel(path)
+    except KeyError as exc:
+        logger.warning("[GSTR-2B] %s lacks a column the reconciliation needs: %s", path.name, exc)
+        raise ValueError(
+            "The Excel lacks a column the reconciliation needs. The portal's B2B sheet has 'GSTIN of supplier', 'Trade/Legal name', "
+            "'Invoice number', 'Invoice date', the tax amounts and 'ITC Availability'."
+        ) from exc
+    except Exception as exc:  # the Excel readers raise several unrelated types for a file they cannot open
+        logger.warning("[GSTR-2B] %s could not be read as Excel: %s", path.name, exc)
+        raise ValueError("The file could not be read as an Excel workbook.") from exc
+    if len(frame.columns) == 0:
+        raise ValueError(NOT_A_GSTR2B)
+
+
+def save_gstr2b_file(period: str, client_code: str, original_name: str, content: bytes, *, replace: bool = False) -> Path:
+    """Check a GSTR-2B file and put it in the client's input folder as ``GSTR2B_<gstin>_<period>.<ext>``. When the folder already
+    has files, raises Gstr2bFileExists unless `replace` is true (then they are removed, so the invoices are not counted twice)."""
+    extension = Path(original_name).suffix.lower()
+    if extension not in UPLOAD_EXTENSIONS:
+        raise ValueError(f"A GSTR-2B file is {', '.join(UPLOAD_EXTENSIONS)}; this is '{extension or 'no extension'}'.")
+    code, gstin, _ = find_client(client_code)
+    existing = list_gstr2b_files(period, code)
+    if existing and not replace:
+        raise Gstr2bFileExists([path.name for path in existing])
+    folder = _period_dir(code, gstin, period) / "05_GSTR2B_Input"
+    folder.mkdir(parents=True, exist_ok=True)
+    staging = folder / f".upload_{secrets.token_hex(4)}{extension}"  # hidden, so the reconciliation never reads it
+    try:
+        staging.write_bytes(content)
+        validate_gstr2b_file(staging, gstin, period)
+    except (ValueError, OSError):
+        staging.unlink(missing_ok=True)
+        raise
+    for path in existing:
+        path.unlink()
+    target = folder / f"GSTR2B_{gstin}_{period.replace('-', '')}{extension}"
+    staging.replace(target)
+    return target
+
+
+def delete_gstr2b_file(period: str, client_code: str, name: str) -> None:
+    """Remove one of the client's GSTR-2B files. Raises ValueError when there is no such file."""
+    for path in list_gstr2b_files(period, client_code):
+        if path.name == name:
+            path.unlink()
+            return
+    raise ValueError(f"There is no GSTR-2B file '{name}' for this client and period.")
+
+
+def _recon_paths(period: str, client_code: str) -> tuple[Path, Path]:
+    code, gstin, _ = find_client(client_code)
+    folder = _period_dir(code, gstin, period) / "06_2B_Reconciliation"
+    fp = period.replace("-", "")
+    return folder / f"2B_Recon_{gstin}_{fp}.csv", folder / f"2B_Recon_Report_{gstin}_{fp}.xlsx"
+
+
+def load_client_recon(period: str, client_code: str) -> list[ReconRow] | None:
+    """The invoice-by-invoice result of the last reconciliation for a client, or None when there is none."""
+    path, _ = _recon_paths(period, client_code)
+    if not path.exists():
+        return None
+    frame = pd.read_csv(path, dtype=str, keep_default_na=False)
+    numbers = (
+        "taxable_books", "taxable_2b", "tax_books", "tax_2b", "tax_diff_books_minus_2b", "claimable_itc_3b",
+        "igst_claimable", "cgst_claimable", "sgst_claimable", "cess_claimable",
+    )
+    rows: list[ReconRow] = []
+    for record in cast("list[dict[str, str]]", frame.to_dict(orient="records")):
+        rows.append(cast("ReconRow", {**record, **{name: _number(record.get(name)) for name in numbers}}))
+    return rows
+
+
+def recon_report_path(period: str, client_code: str) -> Path | None:
+    """The Excel workbook of the last reconciliation for a client, or None when there is none."""
+    _, workbook = _recon_paths(period, client_code)
+    return workbook if workbook.exists() else None
 
 def main() -> None:
     setup_logging()

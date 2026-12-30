@@ -4,8 +4,8 @@ The bill processor can be driven over HTTP, so a web or mobile front end, or a s
 does. It is a FastAPI application under `/api/v1`. The desktop app is unchanged and calls the same functions.
 
 !!! note "Status"
-    Built: **system, auth, users, settings, master data, bills, exceptions, GSTR-1, compliance, filing tracker,
-    notifications, exports and jobs**. The GSTR-2B and GSTR-3B modules are parked, as in the desktop app.
+    Built: **system, auth, users, settings, master data, bills, exceptions, GSTR-1, GSTR-2B, compliance, filing tracker,
+    notifications, exports and jobs**. The GSTR-3B and challan modules are parked, as in the desktop app.
 
 ## Running it
 
@@ -165,9 +165,10 @@ A role may do everything the ones before it may. The last active admin cannot be
 | **jobs** (operator) | `GET /jobs`, `GET /jobs/{id}` |
 | **exceptions** | `GET /exceptions/summary`, `/bills`, `/files`, `/targets`; originals at `GET /exceptions/bills/{client}/{hash}/source` and `GET /exceptions/files/{client}/source?source_file=`; operator actions: `POST /exceptions/bills/{client}/{hash}/release`, `/move`, `/discard` and `POST /exceptions/files/{client}/discard` |
 | **gstr1** | `GET /gstr1` (overview), `POST /gstr1/refresh`, `POST /gstr1/freeze`, `POST /gstr1/nil`, `POST /gstr1/{client}/notes`, `POST /gstr1/{client}/iff` (file upload), `GET /gstr1/{client}/files/json|review` |
+| **gstr2b** | `GET /gstr2b`, `POST /gstr2b/reconcile` (operator), `GET /gstr2b/{client}`, `GET /gstr2b/{client}/report`; files: `GET`/`POST /gstr2b/{client}/files`, `DELETE /gstr2b/{client}/files/{name}` |
 | **compliance** | `POST /compliance/gst-errors/check`, `GET /compliance/gst-errors`, `GET /compliance/gst-errors/file`, `POST /compliance/uploads/scan`, `GET /compliance/overview`, `GET /compliance/overview/export` |
 | **tracker** | `GET /tracker`, `POST /tracker/returns/arn`, `GET`/`POST /tracker/notices`, `POST /tracker/notices/reply`, `GET /tracker/notices/alerts`, `POST /tracker/notices/alerts/send` |
-| **notifications** (operator) | `GET /notifications/reminders`; jobs: `POST /notifications/reminders/send`, `POST /notifications/gmail/fetch` |
+| **notifications** (operator) | `GET /notifications/reminders`, `GET /notifications/vendor-reminders`; jobs: `POST /notifications/reminders/send`, `POST /notifications/vendor-reminders/send`, `POST /notifications/gmail/fetch` |
 | **exports** | `GET /exports/tally`, `POST /exports/tally` (operator), `GET /exports/tally/{client}` |
 
 ### Exports
@@ -195,7 +196,14 @@ A role may do everything the ones before it may. The last active admin cannot be
   saves the same email twice. It is a **job**; the result is `{period, saved_files, clients, approvals, unmatched: [{sender,
   subject, attachments}]}`, where `unmatched` are emails with bills from senders that match no client. Read the saved files
   with `POST /bills/process`.
-- Reminders to vendors about missing ITC need the GSTR-2B reconciliation, which is parked, so they are not in the API yet.
+- **Vendor reminders:** after a GSTR-2B reconciliation, `GET /notifications/vendor-reminders` previews the vendors who would
+  be emailed about invoices a client booked that GSTR-2B does not show or shows differently (one per client and vendor, with
+  the invoice count and the tax at risk). Each is `SEND`, `NO_EMAIL` (no address in the vendor master data; add the vendor with
+  `POST /master-data/vendors`, or `PUT /master-data/vendors/{gstin}` if it is listed) or `ALREADY_SENT` (emailed for this period). `POST /notifications/vendor-reminders/send`
+  with `{"confirm": true, "cc_client": false}` emails them as a **job**, and answers **409** `reconcile_needed`,
+  `email_not_configured` or `nothing_to_send` as the client reminders do. These emails go to people outside the practice:
+  check the preview first. The result is `{period, sent, skipped, failed: [{vendor, reason}]}`; a failed vendor is tried again
+  next time.
 
 ### Filing tracker and notices
 
@@ -232,8 +240,34 @@ A role may do everything the ones before it may. The last active admin cannot be
   so while a background job has the files it answers **409** and can be retried. `/overview/export` is the same table
   as an Excel sheet.
 
-The GSTR-2B reconciliation and the GSTR-3B and challan summaries are still parked, as in the desktop app, so they are
-not in the API yet.
+The GSTR-3B and challan summaries are still parked, as in the desktop app: they depend on tax judgement (credit set-off,
+reversals, opening ledgers) that a chartered accountant should confirm first, so they are not in the API yet.
+
+### GSTR-2B
+
+The reconciliation matches each client's purchase books to the GSTR-2B the portal gives, invoice by invoice. The books are
+the purchase bills that passed the GST error check, so run `POST /compliance/gst-errors/check` first.
+
+1. **Put the file in.** `POST /gstr2b/{client}/files?period=` (operator, multipart `file`) takes the portal's GSTR-2B as
+   `.json`, or `.xlsx`/`.xls`, up to 20 MB. A JSON file is checked to be for this client's GSTIN and this period (the file
+   carries both), and is stored as `GSTR2B_<gstin>_<period>.<ext>`. Every file in the folder is read, so a second upload would
+   count invoices twice: it is refused with **409** `gstr2b_exists` (listing the files) unless `replace=true`, which removes the
+   earlier ones. `GET …/files` lists them and `DELETE …/files/{name}` removes one. The JSON layout is the portal's; the Excel
+      reader expects the columns of the portal's B2B sheet and **has not been tried on a real portal download**, so prefer the JSON.
+2. **Reconcile.** `POST /gstr2b/reconcile?period=` (operator) writes the reports and returns, for every client, a `status`
+   (`RECONCILED_100%`, `REVIEW(n_items)`, `MISSING_2B_FILE` when it has bills but no file, or `NO_BOOKS_OR_2B`), the tax in the
+   books and in GSTR-2B, the counts of matched, missing and mismatched invoices, and totals. `GET /gstr2b` reads the last
+   result without running anything (`reconciled: false` before the first run).
+3. **Look at the differences.** `GET /gstr2b/{client}?status=&limit=&offset=` lists the client's invoices with a `status`
+   (`EXACT_MATCH`, `FUZZY_TOLERANCE_MATCH`, `VALUE_OR_TAX_MISMATCH`, `INELIGIBLE_IN_2B`, `IN_BOOKS_NOT_IN_2B`,
+   `IN_2B_NOT_IN_BOOKS`), both sides' amounts and a suggested action code. `GET /gstr2b/{client}/report` downloads the Excel
+   workbook. The match tolerances are in Settings, under Checks.
+4. **Chase vendors.** See *Vendor reminders* under Notifications.
+
+!!! warning "A working aid, not advice"
+    The amounts the reconciliation calls `eligible` or `claimable`, and the suggested portal action (IMS), are the tool's
+    reading of the match. They are for a person to check; they are not advice on what to claim in GSTR-3B or what to accept or
+    reject in the portal.
 
 ### GSTR-1
 
@@ -334,7 +368,8 @@ Every sign-in (and refusal), user change, two-factor change, settings change, ma
 
 ## Still to come
 
-Later steps: the parked GSTR-2B and GSTR-3B modules, moving the desktop app onto the API, and several practices in one
+Later steps: the parked GSTR-3B and challan modules (after a chartered accountant has confirmed the set-off rules), moving
+the desktop app onto the API, and several practices in one
 deployment; the
 user store sits behind a small interface and every user already carries a `practice`, so they can be added without
 rewriting the routers.

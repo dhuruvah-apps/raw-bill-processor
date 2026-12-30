@@ -292,6 +292,67 @@ def test_vendor_reminders_missing_file_and_missing_credentials(vendor_ws: Worksp
         vendors.send_vendor_itc_reminders(PERIOD, dry_run=False)
 
 
+def test_the_vendor_plan_says_who_would_be_emailed_and_who_skipped_and_writes_nothing(vendor_ws: Workspace) -> None:
+    write_vendor_master(vendor_ws, [
+        {"supplier_gstin": SUPPLIER_1, "supplier_name": "Chennai Steel", "supplier_email": "sales@chennai.example"},
+    ])
+    followup_csv(vendor_ws, [
+        followup_row(SUPPLIER_1, "INV-1", tax_books=900.0),
+        followup_row(SUPPLIER_1, "INV-2", tax_books=100.0),
+        followup_row(SUPPLIER_2, "INV-3"),  # a vendor with no address yet
+    ])
+    before = (vendor_ws.data / "vendor_master.csv").read_text(encoding="utf-8")
+
+    plan = vendors.plan_vendor_reminders(PERIOD)
+
+    assert [(t.supplier_gstin, t.supplier_email, t.invoices, t.itc_at_risk, t.action) for t in plan] == [
+        (SUPPLIER_2, "", 1, 900.0, vendors.NO_EMAIL), (SUPPLIER_1, "sales@chennai.example", 2, 1000.0, vendors.SEND),
+    ]
+    assert plan[1].client_code == "C999" and plan[1].client_gstin == CLIENT_GSTIN and plan[1].supplier_name == "Chennai Steel"
+    assert (vendor_ws.data / "vendor_master.csv").read_text(encoding="utf-8") == before  # the plan does not add the new vendor
+
+
+def test_the_vendor_plan_marks_pairs_already_emailed_and_needs_the_follow_up_list(vendor_ws: Workspace) -> None:
+    with pytest.raises(FileNotFoundError, match=r"vendor_itc_followup_11-2026\.csv"):
+        vendors.plan_vendor_reminders(PERIOD)
+    write_vendor_master(vendor_ws, [
+        {"supplier_gstin": SUPPLIER_1, "supplier_name": "Chennai Steel", "supplier_email": "sales@chennai.example"},
+    ])
+    followup_csv(vendor_ws, [followup_row(SUPPLIER_1, "INV-1")])
+    write_csv(vendor_ws.reports / PERIOD / "notifications" / f"sent_vendor_reminders_log_{PERIOD}.csv", [{
+        "timestamp": "t", "client_code": "C999", "client_gstin": CLIENT_GSTIN.lower(),
+        "supplier_gstin": SUPPLIER_1, "supplier_email": "x", "invoice_count": 1, "itc_at_risk": 1, "status": "SENT",
+    }])
+
+    assert [t.action for t in vendors.plan_vendor_reminders(PERIOD)] == [vendors.ALREADY_SENT]
+    followup_csv(vendor_ws, [])
+    assert vendors.plan_vendor_reminders(PERIOD) == []
+
+
+def test_a_failed_vendor_email_is_reported_and_does_not_stop_the_rest_and_is_tried_again(
+    vendor_ws: Workspace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_vendor_master(vendor_ws, [
+        {"supplier_gstin": SUPPLIER_1, "supplier_name": "Chennai Steel", "supplier_email": "sales@chennai.example"},
+        {"supplier_gstin": SUPPLIER_2, "supplier_name": "Pune Switchgear", "supplier_email": "full@pune.example"},
+    ])
+    followup_csv(vendor_ws, [followup_row(SUPPLIER_1, "INV-1"), followup_row(SUPPLIER_2, "INV-2")])
+    monkeypatch.setenv("GMAIL_SENDER", "firm@example.com")
+    monkeypatch.setenv("GMAIL_APP_PASSWORD", "pw")
+    server = FakeSmtp(refuse={"full@pune.example"})
+    monkeypatch.setattr(vendors, "open_smtp", lambda _sender, _password: server)
+    app_settings.save({"email_delay_seconds": 0})
+
+    result = vendors.send_vendor_itc_reminders(PERIOD)
+
+    assert (result.sent, result.skipped) == (1, 0)
+    assert result.failed == [(f"C999 -> Pune Switchgear ({SUPPLIER_2})", "mailbox full")]
+    assert [m["To"] for m in server.sent] == ["sales@chennai.example"] and server.closed
+    log = read_rows(vendor_ws.reports / PERIOD / "notifications" / f"sent_vendor_reminders_log_{PERIOD}.csv")
+    assert [row["supplier_gstin"] for row in log] == [SUPPLIER_1]  # the failed one is not recorded, so it is tried next time
+    assert {t.supplier_gstin: t.action for t in vendors.plan_vendor_reminders(PERIOD)} == {SUPPLIER_1: vendors.ALREADY_SENT, SUPPLIER_2: vendors.SEND}
+
+
 def test_load_env_if_needed_reads_env_file_without_overriding_existing(
     vendor_ws: Workspace, monkeypatch: pytest.MonkeyPatch
 ) -> None:

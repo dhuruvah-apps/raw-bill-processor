@@ -21,6 +21,21 @@ class ReminderResult:
 
 
 @dataclass(frozen=True, slots=True)
+class VendorReminderTarget:
+    """One vendor who would be emailed about the invoices a client booked that GSTR-2B does not show or shows differently."""
+
+    client_code: str
+    client_name: str
+    client_gstin: str
+    supplier_gstin: str
+    supplier_name: str
+    supplier_email: str
+    invoices: int
+    itc_at_risk: float
+    action: str  # SEND, NO_EMAIL or ALREADY_SENT
+
+
+@dataclass(frozen=True, slots=True)
 class UnmatchedEmail:
     sender: str
     subject: str
