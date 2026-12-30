@@ -83,7 +83,10 @@ def test_login_returns_tokens_and_the_user_and_me_works(api: TestClient, store: 
 
     body = reply.json()
     assert reply.status_code == 200 and body["token_type"] == "bearer" and body["expires_in"] == 900
-    assert body["user"] == {"username": "asha", "role": "operator", "active": True, "practice": "default", "totp_enabled": False, "mfa_setup_required": False}
+    assert body["user"] == {
+        "username": "asha", "role": "operator", "active": True, "practice": "default", "totp_enabled": False, "mfa_setup_required": False,
+        "email": "", "password_login": True,
+    }
     me = api.get(url("/auth/me"), headers={"Authorization": f"Bearer {body['access_token']}"})
     assert me.json()["username"] == "asha"
 

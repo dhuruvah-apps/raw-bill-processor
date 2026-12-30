@@ -17,6 +17,8 @@ class UserOut(BaseModel):
     active: bool
     practice: str
     totp_enabled: bool = Field(default=False, description="Two-factor sign-in with an authenticator app is on.")
+    email: str = Field(default="", description="What a sign-in through the identity provider (OpenID Connect) is matched on; empty if none.")
+    password_login: bool = Field(default=True, description="False: no password was set, so this user can only sign in through the identity provider.")
     mfa_setup_required: bool = Field(
         default=False, description="This role must use two-factor sign-in and it is not set up: only /auth/me, /auth/totp/setup, /auth/totp/enable and /auth/change-password work until it is.",
     )
@@ -86,14 +88,18 @@ class PasswordChangeIn(BaseModel):
 
 class UserCreateIn(BaseModel):
     username: str
-    password: str = Field(max_length=256)
+    password: str | None = Field(
+        default=None, max_length=256, description="Left out for a user who will only sign in through the identity provider; then `email` is needed.",
+    )
     role: Role = "viewer"
+    email: str = Field(default="", max_length=254, description="The address the identity provider will vouch for; it is how the user is matched.")
 
 
 class UserUpdateIn(BaseModel):
     role: Role | None = None
     active: bool | None = None
     new_password: str | None = Field(default=None, max_length=256)
+    email: str | None = Field(default=None, max_length=254, description="A new address; an empty string clears it.")
 
 
 # ---------- system ----------

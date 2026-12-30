@@ -63,9 +63,9 @@ def current_user(
 ) -> User:
     """The signed-in user. The account is read on every call, so disabling it or changing its role takes effect at once.
     A user whose role must use two-factor sign-in (GST_AUTO_API_REQUIRE_TOTP) but has not set it up is answered 403 until
-    they have."""
+    they have, unless they have no password and can only sign in through the identity provider, whose two-factor it then is."""
     user = _signed_in_user(credentials, store)
-    if security.totp_required_for(user.role) and not user.totp_enabled:
+    if security.totp_required_for(user.role) and not user.totp_enabled and user.password_login:
         raise HTTPException(
             status.HTTP_403_FORBIDDEN,
             {"code": "mfa_setup_required", "message": "Set up two-factor sign-in first (POST /auth/totp/setup, then /auth/totp/enable)."},

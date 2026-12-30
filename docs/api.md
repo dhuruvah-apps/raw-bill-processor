@@ -94,6 +94,54 @@ with the password does not clear that count. `GET /auth/me` shows `totp_enabled`
 The secret is stored encrypted with a key made from the signing key. **If you change `GST_AUTO_API_SECRET`, stored
 secrets can no longer be read**: those users sign in with a recovery code, or an admin resets their two-factor.
 
+### Signing in through an identity provider (OpenID Connect)
+
+Any standard OIDC provider works (Microsoft Entra ID, Google, Keycloak, Okta, ...): the API needs only its issuer
+address and a client registered with it. **Password sign-in stays for everyone**; this is an extra way in. The provider
+checks the person, with its own two-factor, and the API then issues the same access and refresh tokens, so every
+endpoint and role works as before.
+
+Set these in the server's environment (not through the API, so nobody who can change settings can point sign-in at
+another provider). Setting nothing leaves it off; a wrong or unsafe value stops the server at start.
+
+| Variable | Meaning |
+| --- | --- |
+| `GST_AUTO_API_OIDC_ISSUER` | The provider's issuer address (`https`; `http` only for localhost). Its discovery document is read from `…/.well-known/openid-configuration` and must name this same issuer |
+| `GST_AUTO_API_OIDC_CLIENT_ID` | The client id the provider gave this application |
+| `GST_AUTO_API_OIDC_CLIENT_SECRET` | The client secret (leave empty for a public client; PKCE is always used) |
+| `GST_AUTO_API_OIDC_REDIRECT_URI` | The full address of `GET /api/v1/auth/oidc/callback` as the browser reaches it, registered with the provider. It is never worked out from the request |
+| `GST_AUTO_API_OIDC_FRONTEND_URL` | Optional. The web app the browser is sent to after signing in. Without it, the callback answers with the tokens as JSON |
+| `GST_AUTO_API_OIDC_SCOPES` | Optional. Default `openid email profile` |
+| `GST_AUTO_API_OIDC_AUTO_CREATE_DOMAINS` | Optional. See below. Empty (the default) means nobody is created automatically |
+
+**The flow.** A page links to `GET /auth/oidc/login` (a navigation, not a fetch; `GET /auth/oidc/status` says whether to
+show the button). The browser goes to the provider, the person signs in, and the provider sends the browser to
+`/auth/oidc/callback`. The API checks the state and PKCE verifier (kept in a signed, ten-minute cookie only that browser
+has), trades the code for an ID token, and verifies the token's signature against the provider's published keys, its
+issuer, audience, expiry and the nonce of this sign-in; only RSA, PSS and ECDSA signatures are accepted. It then sets the
+refresh token as the usual `HttpOnly` cookie and sends the browser to the web app, which calls `POST /auth/refresh`
+(with the `X-GST-Client` header) to get an access token. No token ever appears in an address. A failed sign-in goes to
+the web app with `?oidc_error=` and one of `denied`, `invalid`, `expired`, `failed`, `not_registered`, `inactive` or
+`provider_unreachable`; without a web app configured it is a JSON error with the same `code`.
+
+**Who may sign in.** The provider vouching for a person is not enough; they must also be a user here:
+
+1. A provider account already tied to a user signs in as that user (the provider's stable id, so a changed e-mail address
+   does not matter).
+2. Otherwise the provider's **verified** e-mail address is matched to a user an admin registered with it
+   (`POST /users` with `email`, and no `password` for a user who will only use the provider; or `PATCH /users/{name}` with
+   `email`). The account is then tied to that user. An address the provider does not mark as verified is never used,
+   because at some providers anyone can claim any address. A user already tied to one provider account is not tied to a
+   second one; an admin clears it with `DELETE /users/{username}/oidc`.
+3. Otherwise, only if the address's domain is in `GST_AUTO_API_OIDC_AUTO_CREATE_DOMAINS` (comma-separated, exact domains
+   such as `example.com`), a **viewer** is created with no password. Think before you set it: a viewer can read every
+   client's data, so list only a domain whose every account you trust. Anyone else is refused (`not_registered`).
+
+A user who has no password (`password_login: false` in `GET /auth/me`) can only sign in through the provider, so the
+provider's two-factor is the one that counts and `GST_AUTO_API_REQUIRE_TOTP` does not ask them for a local one. Require
+two-factor at the provider. Setting a password for such a user (`PATCH` with `new_password`) lets them use it, and then
+the local rule applies to them too.
+
 ## Roles
 
 | Role | May |
@@ -109,8 +157,8 @@ A role may do everything the ones before it may. The last active admin cannot be
 | Group | Endpoints |
 | --- | --- |
 | **system** | `GET /system/health` (public), `GET /system/version`, `GET /system/logs`, `GET /system/logs/{id}?lines=` (admin) |
-| **auth** | `POST /auth/login`, `/auth/login/totp`, `/auth/refresh`, `/auth/logout`, `/auth/change-password`; `/auth/totp/setup`, `/enable`, `/disable`; `GET /auth/me` |
-| **users** (admin) | `GET /users`, `POST /users`, `PATCH /users/{username}` (role, active, new password), `DELETE /users/{username}/totp` (reset two-factor) |
+| **auth** | `POST /auth/login`, `/auth/login/totp`, `/auth/refresh`, `/auth/logout`, `/auth/change-password`; `/auth/totp/setup`, `/enable`, `/disable`; `GET /auth/me`; `GET /auth/oidc/status`, `/login`, `/callback` |
+| **users** (admin) | `GET /users`, `POST /users`, `PATCH /users/{username}` (role, active, email, new password), `DELETE /users/{username}/totp` (reset two-factor), `DELETE /users/{username}/oidc` (unlink the provider account) |
 | **settings** | `GET /settings`, `PUT /settings`, `POST /settings/reset` (admin to change); `GET`/`PUT /settings/secrets` (admin) |
 | **master-data** | `GET /master-data`; for `clients` and `vendors`: list, `GET`/`POST`/`PUT`/`DELETE`, `POST …/import` (file upload), `GET …/template?format=xlsx|csv` |
 | **bills** | `GET /bills` (filters, paging), `GET /bills/summary`, `GET /bills/{hash}`, `GET /bills/{hash}/source` (the original file), `PATCH /bills/{hash}` (correct), `POST /bills/{hash}/decision` (approve or reject), `POST /bills/queue`; jobs: `POST /bills/process`, `POST /bills/retry` |
@@ -286,7 +334,7 @@ Every sign-in (and refusal), user change, two-factor change, settings change, ma
 
 ## Still to come
 
-Later steps: the parked GSTR-2B and GSTR-3B modules, moving the desktop app onto the API, sign-in through an identity
-provider (OpenID Connect), and several practices in one deployment; the
+Later steps: the parked GSTR-2B and GSTR-3B modules, moving the desktop app onto the API, and several practices in one
+deployment; the
 user store sits behind a small interface and every user already carries a `practice`, so they can be added without
 rewriting the routers.

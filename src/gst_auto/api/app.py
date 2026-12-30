@@ -10,6 +10,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
 
 from gst_auto import __version__
+from gst_auto.api import oidc as oidc_config
 from gst_auto.api import security
 from gst_auto.api.routers import (
     auth,
@@ -21,6 +22,7 @@ from gst_auto.api.routers import (
     jobs,
     master_data,
     notifications,
+    oidc,
     settings,
     system,
     tracker,
@@ -58,6 +60,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
 def create_app() -> FastAPI:
     security.totp_required_from()  # a mistyped setting stops the server here, not at the first request
+    oidc_config.load_config()  # likewise for the identity provider settings
     docs = os.environ.get(DOCS_VARIABLE, "") == "1"
     app = FastAPI(
         title="Raw Bill Processor API", version=__version__, lifespan=lifespan,
@@ -84,7 +87,7 @@ def create_app() -> FastAPI:
         return response
 
     for router in (
-        system.router, auth.router, users.router, settings.router, master_data.router, bills.router, exceptions.router,
+        system.router, auth.router, oidc.router, users.router, settings.router, master_data.router, bills.router, exceptions.router,
         gstr1.router, compliance.router, tracker.router, notifications.router, exports.router, jobs.router,
     ):
         app.include_router(router, prefix=API_PREFIX)

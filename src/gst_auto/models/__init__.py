@@ -45,6 +45,7 @@ from gst_auto.models.gstr1 import Gstr1Doc, Gstr1Line, HsnRules, IffFile, Series
 from gst_auto.models.job import Job, JobStatus
 from gst_auto.models.mail import FetchResult, ReminderResult, ReminderTarget, UnmatchedEmail
 from gst_auto.models.master import Dataset, ImportResult
+from gst_auto.models.oidc import OidcConfig, OidcEndpoints, OidcIdentity
 from gst_auto.models.scoring import BillScore, ExpectedBill, FieldResult, ScoreReport
 from gst_auto.models.settings import Setting
 from gst_auto.models.user import DEFAULT_PRACTICE, ROLES, Role, TokenPair, User
@@ -80,6 +81,9 @@ __all__ = [
     "NewNotice",
     "NoticeAlert",
     "NoticeRow",
+    "OidcConfig",
+    "OidcEndpoints",
+    "OidcIdentity",
     "PracticeOverview",
     "PreparedEdit",
     "ReminderResult",

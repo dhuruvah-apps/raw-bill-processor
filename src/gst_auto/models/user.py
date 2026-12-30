@@ -17,6 +17,8 @@ class User:
     active: bool = True
     practice: str = DEFAULT_PRACTICE
     totp_enabled: bool = False  # two-factor sign-in (an authenticator app) is on
+    email: str = ""  # lower case; what a sign-in through an identity provider is matched on
+    password_login: bool = True  # False: no password was ever set, so the user can only sign in through the identity provider
     def allows(self, needed: Role) -> bool:
         """Whether this user's role is at least `needed`."""
         return ROLES.index(self.role) >= ROLES.index(needed)

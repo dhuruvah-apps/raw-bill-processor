@@ -278,9 +278,10 @@ def test_a_user_database_from_before_two_factor_is_upgraded(tmp_path: Path) -> N
     store = SqliteUserStore(str(path))
 
     user = store.get("old")
-    assert user is not None and user.totp_enabled is False
+    assert user is not None and user.totp_enabled is False and user.email == "" and user.password_login is True
     assert store.authenticate("old", PASSWORD).username == "old"
     assert store.begin_totp("old")
+    assert store.set_email("old", "old@example.com").email == "old@example.com"
 
 
 # ---------- making it required ----------

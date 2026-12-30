@@ -5,6 +5,7 @@ provider, say) can replace `SqliteUserStore` without touching the routers.
 """
 from __future__ import annotations
 
+import secrets
 import sqlite3
 from contextlib import closing, contextmanager
 from dataclasses import replace
@@ -22,10 +23,12 @@ DATABASE_FILE = "api_users.sqlite3"
 MAX_FAILED_LOGINS = 5
 LOCK_MINUTES = 15
 USERNAME_PATTERN = "abcdefghijklmnopqrstuvwxyz0123456789._-"
-TOTP_COLUMNS = {
+ADDED_COLUMNS = {  # added after the first release; an older database gets them when it is opened
     "totp_secret": "TEXT NOT NULL DEFAULT ''",
     "totp_enabled": "INTEGER NOT NULL DEFAULT 0",
     "totp_last_step": "INTEGER NOT NULL DEFAULT 0",
+    "email": "TEXT NOT NULL DEFAULT ''",
+    "password_enabled": "INTEGER NOT NULL DEFAULT 1",
 }
 
 
@@ -38,13 +41,14 @@ class Locked(AuthError):
 
 
 class UserStore(Protocol):
-    def create_user(self, username: str, password: str, role: Role, practice: str = ...) -> User: ...
+    def create_user(self, username: str, password: str | None, role: Role, practice: str = ..., email: str = ...) -> User: ...
     def get(self, username: str) -> User | None: ...
     def get_by_id(self, user_id: int) -> User | None: ...
     def list_users(self) -> list[User]: ...
     def authenticate(self, username: str, password: str) -> User: ...
     def change_password(self, username: str, password: str) -> None: ...
     def update(self, username: str, role: Role | None = None, active: bool | None = None) -> User: ...
+    def set_email(self, username: str, email: str) -> User: ...
     def issue_tokens(self, user: User) -> TokenPair: ...
     def rotate_refresh(self, refresh_token: str) -> tuple[User, TokenPair]: ...
     def revoke_refresh(self, refresh_token: str) -> None: ...
@@ -53,6 +57,12 @@ class UserStore(Protocol):
     def confirm_totp(self, username: str, code: str) -> list[str]: ...
     def verify_second_factor(self, user_id: int, code: str) -> User: ...
     def disable_totp(self, username: str) -> None: ...
+    def find_by_identity(self, issuer: str, subject: str) -> User | None: ...
+    def find_by_email(self, email: str) -> User | None: ...
+    def link_identity(self, user_id: int, issuer: str, subject: str) -> None: ...
+    def has_identity(self, user_id: int, issuer: str) -> bool: ...
+    def unlink_identities(self, username: str) -> int: ...
+    def create_oidc_user(self, email: str, role: Role = ...) -> User: ...
 
 
 def clean_username(username: str) -> str:
@@ -60,6 +70,17 @@ def clean_username(username: str) -> str:
     if not 3 <= len(name) <= 40 or any(ch not in USERNAME_PATTERN for ch in name):
         raise ValueError("The username must be 3 to 40 characters: letters, digits, dot, dash or underscore.")
     return name
+
+
+def clean_email(email: str) -> str:
+    """An e-mail address as stored (lower case). An empty one is allowed and means none. Raises ValueError for one that is not an address."""
+    address = email.strip().lower()
+    if not address:
+        return ""
+    local, _, domain = address.partition("@")
+    if not local or "." not in domain or len(address) > 254 or any(ch.isspace() for ch in address) or address.count("@") != 1:
+        raise ValueError(f"'{email.strip()}' is not an e-mail address.")
+    return address
 
 
 def _now() -> datetime:
@@ -88,7 +109,9 @@ class SqliteUserStore:
                     created_at TEXT NOT NULL,
                     totp_secret TEXT NOT NULL DEFAULT '',
                     totp_enabled INTEGER NOT NULL DEFAULT 0,
-                    totp_last_step INTEGER NOT NULL DEFAULT 0
+                    totp_last_step INTEGER NOT NULL DEFAULT 0,
+                    email TEXT NOT NULL DEFAULT '',
+                    password_enabled INTEGER NOT NULL DEFAULT 1
                 );
                 CREATE TABLE IF NOT EXISTS refresh_tokens (
                     digest TEXT PRIMARY KEY,
@@ -101,12 +124,19 @@ class SqliteUserStore:
                     user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
                     used INTEGER NOT NULL DEFAULT 0
                 );
+                CREATE TABLE IF NOT EXISTS oidc_identities (
+                    issuer TEXT NOT NULL,
+                    subject TEXT NOT NULL,
+                    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                    PRIMARY KEY (issuer, subject)
+                );
                 """
             )
             known = {str(column["name"]) for column in db.execute("PRAGMA table_info(users)")}
-            for name, definition in TOTP_COLUMNS.items():  # a database made before two-factor sign-in existed
+            for name, definition in ADDED_COLUMNS.items():
                 if name not in known:
                     db.execute(f"ALTER TABLE users ADD COLUMN {name} {definition}")
+            db.execute("CREATE UNIQUE INDEX IF NOT EXISTS users_email ON users (email) WHERE email != ''")  # an address belongs to one user
 
     @contextmanager
     def _connect(self) -> Iterator[sqlite3.Connection]:
@@ -121,20 +151,32 @@ class SqliteUserStore:
     def _user(row: sqlite3.Row) -> User:
         return User(
             int(row["id"]), str(row["username"]), _role(str(row["role"])), bool(row["active"]), str(row["practice"]), bool(row["totp_enabled"]),
+            str(row["email"]), bool(row["password_enabled"]),
         )
 
-    def create_user(self, username: str, password: str, role: Role, practice: str = DEFAULT_PRACTICE) -> User:
+    def create_user(
+        self, username: str, password: str | None, role: Role, practice: str = DEFAULT_PRACTICE, email: str = "",
+    ) -> User:
+        """A new user. Without a password the user can only sign in through the identity provider, which needs an e-mail address to match on."""
         name = clean_username(username)
-        security.check_password_strength(password, name)
+        address = clean_email(email)
+        if password is None:
+            if not address:
+                raise ValueError("Give a password, or an e-mail address for signing in through the identity provider.")
+            stored = security.hash_password(secrets.token_urlsafe(32))  # nobody knows it
+        else:
+            security.check_password_strength(password, name)
+            stored = security.hash_password(password)
         with self._connect() as db:
             try:
                 cursor = db.execute(
-                    "INSERT INTO users (username, password_hash, role, practice, created_at) VALUES (?, ?, ?, ?, ?)",
-                    (name, security.hash_password(password), role, practice, _stamp(_now())),
+                    "INSERT INTO users (username, password_hash, role, practice, created_at, email, password_enabled) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (name, stored, role, practice, _stamp(_now()), address, int(password is not None)),
                 )
             except sqlite3.IntegrityError as exc:
-                raise ValueError(f"The username '{name}' is already taken.") from exc
-        return User(int(cursor.lastrowid or 0), name, role, True, practice)
+                taken = "e-mail address" if "email" in str(exc) else "username"
+                raise ValueError(f"The {taken} '{address if taken == 'e-mail address' else name}' is already taken.") from exc
+        return User(int(cursor.lastrowid or 0), name, role, True, practice, False, address, password is not None)
 
     def get(self, username: str) -> User | None:
         with self._connect() as db:
@@ -162,7 +204,7 @@ class SqliteUserStore:
                 failure = AuthError("The username or password is not right.")
             elif locked_until and datetime.fromisoformat(locked_until) > _now():
                 failure = Locked(f"Too many wrong passwords. Try again in {LOCK_MINUTES} minutes.")
-            elif not correct or not row["active"]:
+            elif not correct or not row["active"] or not row["password_enabled"]:
                 failed = int(row["failed_logins"]) + 1
                 until = _stamp(_now() + timedelta(minutes=LOCK_MINUTES)) if failed >= MAX_FAILED_LOGINS else ""
                 db.execute("UPDATE users SET failed_logins = ?, locked_until = ? WHERE id = ?", (0 if until else failed, until, row["id"]))
@@ -181,7 +223,7 @@ class SqliteUserStore:
         security.check_password_strength(password, name)
         with self._connect() as db:
             cursor = db.execute(
-                "UPDATE users SET password_hash = ?, failed_logins = 0, locked_until = '' WHERE username = ?",
+                "UPDATE users SET password_hash = ?, password_enabled = 1, failed_logins = 0, locked_until = '' WHERE username = ?",
                 (security.hash_password(password), name),
             )
             if cursor.rowcount == 0:
@@ -249,6 +291,75 @@ class SqliteUserStore:
     def revoke_all(self, user_id: int) -> None:
         with self._connect() as db:
             db.execute("UPDATE refresh_tokens SET revoked = 1 WHERE user_id = ?", (user_id,))
+
+    # ---------- e-mail and the identity provider ----------
+    def set_email(self, username: str, email: str) -> User:
+        """Set (or, with an empty string, clear) the address a sign-in through the identity provider is matched on."""
+        name = username.strip().lower()
+        address = clean_email(email)
+        with self._connect() as db:
+            try:
+                cursor = db.execute("UPDATE users SET email = ? WHERE username = ?", (address, name))
+            except sqlite3.IntegrityError as exc:
+                raise ValueError(f"The e-mail address '{address}' belongs to another user.") from exc
+            if cursor.rowcount == 0:
+                raise ValueError(f"There is no user '{name}'.")
+        user = self.get(name)
+        if user is None:
+            raise ValueError(f"There is no user '{name}'.")
+        return user
+
+    def find_by_identity(self, issuer: str, subject: str) -> User | None:
+        with self._connect() as db:
+            row = db.execute(
+                "SELECT users.* FROM users JOIN oidc_identities ON oidc_identities.user_id = users.id "
+                "WHERE oidc_identities.issuer = ? AND oidc_identities.subject = ?",
+                (issuer, subject),
+            ).fetchone()
+        return self._user(row) if row else None
+
+    def find_by_email(self, email: str) -> User | None:
+        address = clean_email(email)
+        if not address:
+            return None
+        with self._connect() as db:
+            row = db.execute("SELECT * FROM users WHERE email = ?", (address,)).fetchone()
+        return self._user(row) if row else None
+
+    def has_identity(self, user_id: int, issuer: str) -> bool:
+        """Whether the user is already tied to a person at this provider."""
+        with self._connect() as db:
+            return db.execute("SELECT 1 FROM oidc_identities WHERE user_id = ? AND issuer = ?", (user_id, issuer)).fetchone() is not None
+
+    def link_identity(self, user_id: int, issuer: str, subject: str) -> None:
+        with self._connect() as db:
+            db.execute("INSERT OR IGNORE INTO oidc_identities (issuer, subject, user_id) VALUES (?, ?, ?)", (issuer, subject, user_id))
+
+    def unlink_identities(self, username: str) -> int:
+        """Forget which provider accounts belong to the user, so the next sign-in is matched again from the e-mail address. Their
+        sessions end. Returns how many were removed."""
+        name = username.strip().lower()
+        with self._connect() as db:
+            row = db.execute("SELECT id FROM users WHERE username = ?", (name,)).fetchone()
+            if row is None:
+                raise ValueError(f"There is no user '{name}'.")
+            removed = db.execute("DELETE FROM oidc_identities WHERE user_id = ?", (row["id"],)).rowcount
+            db.execute("UPDATE refresh_tokens SET revoked = 1 WHERE user_id = ?", (row["id"],))
+        return removed
+
+    def create_oidc_user(self, email: str, role: Role = "viewer") -> User:
+        """A user made from a verified provider sign-in: no password, and a username from the start of the address (with digits
+        added when that is taken or too short)."""
+        address = clean_email(email)
+        base = "".join(ch for ch in address.partition("@")[0] if ch in USERNAME_PATTERN)[:36].ljust(3, "0")
+        for attempt in range(100):
+            candidate = base if attempt == 0 else f"{base}{attempt + 1}"
+            try:
+                return self.create_user(candidate, None, role, email=address)
+            except ValueError as exc:
+                if "e-mail address" in str(exc):
+                    raise
+        raise ValueError(f"No free username could be made for {address}.")
 
     # ---------- two-factor sign-in ----------
     def begin_totp(self, username: str) -> str:

@@ -29,6 +29,7 @@ dependencies = [
     "python-multipart (>=0.0.37,<0.0.38)",
     "pyotp (>=2.12.5,<3.0.0)",
     "cryptography (>=51.0.1,<52.0.0)",
+    "httpx (>=0.29.0,<0.30.0)",
 ]
 
 [project.scripts]
@@ -54,7 +55,6 @@ types-openpyxl = ">=3.1"
 pyinstaller = ">=6.0,<7.0"
 git-cliff = "^2.14.2"
 pyright = "^1.1.414"
-httpx = "^0.29.0"
 
 
 [tool.poetry.group.docs.dependencies]

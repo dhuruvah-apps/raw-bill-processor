@@ -36,7 +36,8 @@ CLIENT_HEADER = "X-GST-Client"  # a cookie-borne refresh must carry it: a page o
 def user_out(user: User) -> UserOut:
     return UserOut(
         username=user.username, role=user.role, active=user.active, practice=user.practice, totp_enabled=user.totp_enabled,
-        mfa_setup_required=security.totp_required_for(user.role) and not user.totp_enabled,
+        mfa_setup_required=security.totp_required_for(user.role) and not user.totp_enabled and user.password_login,
+        email=user.email, password_login=user.password_login,
     )
 
 
@@ -47,7 +48,7 @@ def token_out(user: User, tokens: TokenPair, *, cookie: bool) -> TokenOut:
     )
 
 
-def _set_cookie(response: Response, request: Request, token: str) -> None:
+def set_refresh_cookie(response: Response, request: Request, token: str) -> None:
     response.set_cookie(
         REFRESH_COOKIE, token, max_age=security.REFRESH_DAYS * 86400, path=COOKIE_PATH, httponly=True, samesite="strict",
         secure=request.url.scheme == "https",  # behind a proxy, run the server with --behind-proxy so this is right
@@ -66,7 +67,7 @@ def _refresh_token(body: RefreshIn | None, request: Request) -> tuple[str, bool]
     return cookie, True
 
 
-def _address(request: Request) -> str:
+def limited_address(request: Request) -> str:
     """Who is signing in, for the rate limit and the log. Raises 429 when this address has tried too often."""
     address = request.client.host if request.client else "unknown"
     if not login_limiter.allow(address):
@@ -78,7 +79,7 @@ def _signed_in(user: User, store: UserStore, request: Request, response: Respons
     audit("login", user=user.username, role=user.role, address=address, second_factor=second_factor)
     tokens = store.issue_tokens(user)
     if cookie:
-        _set_cookie(response, request, tokens.refresh_token)
+        set_refresh_cookie(response, request, tokens.refresh_token)
     return token_out(user, tokens, cookie=cookie)
 
 
@@ -87,7 +88,7 @@ def login(body: LoginIn, request: Request, response: Response, store: Store) -> 
     """Exchange a username and password for an access token (15 minutes) and a single-use refresh token. A browser sets
     `use_cookie` so the refresh token never reaches its scripts. A user with two-factor sign-in on gets `mfa_required`
     and an `mfa_token` instead, and finishes with POST /auth/login/totp."""
-    address = _address(request)
+    address = limited_address(request)
     try:
         user = store.authenticate(body.username, body.password)
     except Locked as exc:
@@ -106,7 +107,7 @@ def login(body: LoginIn, request: Request, response: Response, store: Store) -> 
 def login_totp(body: LoginTotpIn, request: Request, response: Response, store: Store) -> TokenOut:
     """The second step of signing in with two-factor on: the `mfa_token` from POST /auth/login and the code from the
     authenticator app (or an unused recovery code). Wrong codes count toward the same lock-out as wrong passwords."""
-    address = _address(request)
+    address = limited_address(request)
     try:
         user_id = security.decode_mfa_token(body.mfa_token)
     except security.TokenError as exc:
@@ -132,7 +133,7 @@ def refresh(request: Request, response: Response, store: Store, body: RefreshIn 
         response.delete_cookie(REFRESH_COOKIE, path=COOKIE_PATH)
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, str(exc), headers={"WWW-Authenticate": "Bearer"}) from exc
     if from_cookie:
-        _set_cookie(response, request, tokens.refresh_token)
+        set_refresh_cookie(response, request, tokens.refresh_token)
     return token_out(user, tokens, cookie=from_cookie)
 
 
