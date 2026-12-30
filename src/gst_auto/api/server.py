@@ -1,8 +1,10 @@
-"""Command line for the API: `gst-api serve` runs the server, `gst-api create-admin` makes the first user, and
-`gst-api reset-totp` turns off a user's two-factor sign-in."""
+"""Command line for the API: `gst-api serve` runs the server, `gst-api create-admin` makes the first user,
+`gst-api reset-totp` turns off a user's two-factor sign-in, and `gst-api openapi` writes the API's description."""
 import argparse
 import getpass
+import json
 import sys
+from pathlib import Path
 
 from gst_auto.api import security
 from gst_auto.api.users import SqliteUserStore
@@ -62,6 +64,19 @@ def reset_totp(username: str) -> int:
     return 0
 
 
+def write_openapi(out: str | None) -> int:
+    """The API's OpenAPI description as JSON, from the code, without starting a server: what a web or mobile front end generates its types from."""
+    from gst_auto.api.app import create_app
+
+    text = json.dumps(create_app().openapi(), indent=2, sort_keys=True) + "\n"
+    if out is None:
+        sys.stdout.write(text)
+        return 0
+    Path(out).write_text(text, encoding="utf-8", newline="\n")
+    print(f"Wrote {out}.")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="gst-api", description="Raw Bill Processor REST API")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -74,11 +89,15 @@ def main(argv: list[str] | None = None) -> int:
     admin.add_argument("--password", help="the password (asked for when left out, which keeps it out of your shell history)")
     reset = commands.add_parser("reset-totp", help="turn off a user's two-factor sign-in (lost phone and recovery codes)")
     reset.add_argument("username")
+    schema = commands.add_parser("openapi", help="write the API's OpenAPI description (JSON), for generating a front end's types")
+    schema.add_argument("--out", help="the file to write (the screen when left out)")
     args = parser.parse_args(argv)
     if args.command == "serve":
         return serve(args.host, args.port, behind_proxy=args.behind_proxy)
     if args.command == "reset-totp":
         return reset_totp(args.username)
+    if args.command == "openapi":
+        return write_openapi(args.out)
     return create_admin(args.username, args.password)
 
 

@@ -18,6 +18,9 @@ poetry run gst-api serve --host 0.0.0.0 --port 8000 --behind-proxy   # behind a 
 Open `/docs` for the interactive reference by setting `GST_AUTO_API_DOCS=1` (it is off by default on a public server).
 The server writes to `logs\api\`.
 
+To give a front end the API's description without running a server, `poetry run gst-api openapi --out openapi.json` writes
+it (the web app generates its TypeScript types from that file).
+
 ## Putting it on the internet
 
 !!! warning "Before you expose it"

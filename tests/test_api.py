@@ -8,7 +8,7 @@ import jwt
 import pytest
 from fastapi.testclient import TestClient
 
-from gst_auto.api import security
+from gst_auto.api import security, server
 from gst_auto.api.app import API_PREFIX, create_app
 from gst_auto.api.ratelimit import login_limiter
 from gst_auto.api.users import MAX_FAILED_LOGINS, SqliteUserStore
@@ -372,3 +372,14 @@ def test_the_openapi_description_lists_the_groups(api: TestClient, monkeypatch: 
     paths = json.loads(documented.get("/openapi.json").text)["paths"]
 
     assert {path.split("/")[3] for path in paths} >= {"system", "auth", "users", "settings", "master-data"}
+
+
+def test_the_command_line_writes_the_openapi_description_without_a_server(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    target = tmp_path / "openapi.json"
+
+    assert server.main(["openapi", "--out", str(target)]) == 0
+    assert server.main(["openapi"]) == 0
+
+    written = json.loads(target.read_text(encoding="utf-8"))
+    assert "/api/v1/auth/login" in written["paths"] and written["info"]["title"] == "Raw Bill Processor API"
+    assert json.loads(capsys.readouterr().out.split("Wrote", 1)[1].split("\n", 1)[1]) == written  # the same text on the screen
