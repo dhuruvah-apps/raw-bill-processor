@@ -5,6 +5,13 @@ by [git-cliff](https://git-cliff.org); do not edit it by hand.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [5.2.0] - 2026-12-30
+
+### Added
+
+- Require two-factor sign-in from admins in the REST API
+- Two-factor sign-in for the REST API with an authenticator app
+
 ## [5.1.0] - 2026-12-30
 
 ### Added
@@ -213,6 +220,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - **tally-export:** Implement Tally Prime XML export functionality
 - **tally-xml:** Build Tally XML structure for vouchers
 
+[5.2.0]: https://github.com/jaganathanb/raw-bill-processor/compare/v5.1.0...v5.2.0
 [5.1.0]: https://github.com/jaganathanb/raw-bill-processor/compare/v5.0.0...v5.1.0
 [5.0.0]: https://github.com/jaganathanb/raw-bill-processor/compare/v4.0.0...v5.0.0
 [4.0.0]: https://github.com/jaganathanb/raw-bill-processor/compare/v3.8.0...v4.0.0
