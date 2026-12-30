@@ -22,11 +22,17 @@ dependencies = [
     "watchdog>=4.0.0",
     "phase-dev (>=2.1.2,<3.0.0)",
     "pyside6 (>=6.8,<7.0)",
+    "fastapi (>=0.170.4,<0.171.0)",
+    "uvicorn[standard] (>=0.58.0,<0.59.0)",
+    "argon2-cffi (>=25.1.0,<26.0.0)",
+    "pyjwt (>=2.15.1,<3.0.0)",
+    "python-multipart (>=0.0.37,<0.0.38)",
 ]
 
 [project.scripts]
 gst = "gst_auto.cli:main"
 gst-gui = "gst_auto.gui:main"
+gst-api = "gst_auto.api.server:main"
 selftest = "gst_auto.selftest:main"
 bump-version = "gst_auto.devtools.bump_version:main"
 build-app = "gst_auto.devtools.build_app:main"
@@ -46,6 +52,7 @@ types-openpyxl = ">=3.1"
 pyinstaller = ">=6.0,<7.0"
 git-cliff = "^2.14.2"
 pyright = "^1.1.414"
+httpx = "^0.29.0"
 
 
 [tool.poetry.group.docs.dependencies]

@@ -177,6 +177,11 @@ def set_level() -> None:
         handler.setLevel(max(level, logging.WARNING) if handler.get_name() == "console-errors" else level)
 
 
+def log_root() -> Path:
+    """The folder holding every program's log folder."""
+    return LOG_ROOT
+
+
 def log_directory() -> Path | None:
     """Where this run's log files are, or None before logging has started."""
     return _active_dir

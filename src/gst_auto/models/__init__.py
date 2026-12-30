@@ -45,8 +45,11 @@ from gst_auto.models.mail import FetchResult, ReminderResult, ReminderTarget, Un
 from gst_auto.models.master import Dataset, ImportResult
 from gst_auto.models.scoring import BillScore, ExpectedBill, FieldResult, ScoreReport
 from gst_auto.models.settings import Setting
+from gst_auto.models.user import DEFAULT_PRACTICE, ROLES, Role, TokenPair, User
 
 __all__ = [
+    "DEFAULT_PRACTICE",
+    "ROLES",
     "Amounts",
     "Bill",
     "BillScore",
@@ -78,13 +81,16 @@ __all__ = [
     "ReminderResult",
     "ReminderTarget",
     "ReviewCounts",
+    "Role",
     "ScoreReport",
     "SeriesRange",
     "Setting",
     "TaxSplit",
+    "TokenPair",
     "TrackerSnapshot",
     "UnmatchedEmail",
     "UploadStatusReport",
+    "User",
     "as_number",
     "as_text",
     "parse_items",
