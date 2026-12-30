@@ -4,8 +4,8 @@ The bill processor can be driven over HTTP, so a web or mobile front end, or a s
 does. It is a FastAPI application under `/api/v1`. The desktop app is unchanged and calls the same functions.
 
 !!! note "Status"
-    Built so far: **system, auth, users, settings, master data, bills, exceptions, GSTR-1, compliance, filing tracker,
-    notifications and jobs**. Exports are added group by group (see the end of this page).
+    Built: **system, auth, users, settings, master data, bills, exceptions, GSTR-1, compliance, filing tracker,
+    notifications, exports and jobs**. The GSTR-2B and GSTR-3B modules are parked, as in the desktop app.
 
 ## Running it
 
@@ -85,6 +85,17 @@ A role may do everything the ones before it may. The last active admin cannot be
 | **compliance** | `POST /compliance/gst-errors/check`, `GET /compliance/gst-errors`, `GET /compliance/gst-errors/file`, `POST /compliance/uploads/scan`, `GET /compliance/overview`, `GET /compliance/overview/export` |
 | **tracker** | `GET /tracker`, `POST /tracker/returns/arn`, `GET`/`POST /tracker/notices`, `POST /tracker/notices/reply`, `GET /tracker/notices/alerts`, `POST /tracker/notices/alerts/send` |
 | **notifications** (operator) | `GET /notifications/reminders`; jobs: `POST /notifications/reminders/send`, `POST /notifications/gmail/fetch` |
+| **exports** | `GET /exports/tally`, `POST /exports/tally` (operator), `GET /exports/tally/{client}` |
+
+### Exports
+
+- **Tally:** `POST /exports/tally?period=11-2026` (operator) writes each client's voucher-import XML from its
+  **approved** bills and returns `{period, files: [{client_code, name, file_name, vouchers}], held_left_out}`. A new export
+  replaces the earlier file, and a client with no approved bills gets none (its old file is removed). While bills are
+  held in Exceptions, or files failed, the export is refused with **409** `exceptions_open`, because they would be missing
+  from Tally unnoticed; release or discard them first, or send `leave_out_held=true` to export anyway. `GET /exports/tally`
+  lists the files of the last export and `GET /exports/tally/{client_code}` downloads one, to import in Tally Prime
+  (Import Data > Vouchers). Export is quick, so it is not a job.
 
 ### Notifications
 
@@ -240,7 +251,7 @@ Every sign-in (and refusal), user change, settings change, master-data change an
 
 ## Still to come
 
-In this order: **exports** (Tally). Moving the desktop app onto the API, sign-in through an
+Later steps: the parked GSTR-2B and GSTR-3B modules, moving the desktop app onto the API, sign-in through an
 identity provider (OpenID Connect) with two-factor, and several practices in one deployment are later steps; the
 user store sits behind a small interface and every user already carries a `practice`, so they can be added without
 rewriting the routers.

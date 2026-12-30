@@ -40,6 +40,7 @@ from gst_auto.models.compliance import (
     TrackerSnapshot,
     UploadStatusReport,
 )
+from gst_auto.models.export import TallyFile
 from gst_auto.models.gstr1 import Gstr1Doc, Gstr1Line, HsnRules, IffFile, SeriesRange
 from gst_auto.models.job import Job, JobStatus
 from gst_auto.models.mail import FetchResult, ReminderResult, ReminderTarget, UnmatchedEmail
@@ -88,6 +89,7 @@ __all__ = [
     "ScoreReport",
     "SeriesRange",
     "Setting",
+    "TallyFile",
     "TaxSplit",
     "TokenPair",
     "TrackerSnapshot",

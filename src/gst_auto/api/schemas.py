@@ -665,3 +665,17 @@ class SendRemindersIn(BaseModel):
 
 class FetchGmailIn(BaseModel):
     include_read: bool = Field(default=False, description="Also look at emails already marked as read. Emails already fetched are never saved twice.")
+
+
+# ---------- exports ----------
+class TallyFileOut(BaseModel):
+    client_code: str
+    name: str
+    file_name: str
+    vouchers: int
+
+
+class TallyExportOut(BaseModel):
+    period: str
+    files: list[TallyFileOut]
+    held_left_out: int  # held bills and failed files that were not exported; 0 unless leave_out_held was sent
