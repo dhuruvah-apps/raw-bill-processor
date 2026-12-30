@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import sqlite3
 from contextlib import closing, contextmanager
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Protocol
 
@@ -21,6 +22,11 @@ DATABASE_FILE = "api_users.sqlite3"
 MAX_FAILED_LOGINS = 5
 LOCK_MINUTES = 15
 USERNAME_PATTERN = "abcdefghijklmnopqrstuvwxyz0123456789._-"
+TOTP_COLUMNS = {
+    "totp_secret": "TEXT NOT NULL DEFAULT ''",
+    "totp_enabled": "INTEGER NOT NULL DEFAULT 0",
+    "totp_last_step": "INTEGER NOT NULL DEFAULT 0",
+}
 
 
 class AuthError(Exception):
@@ -43,6 +49,10 @@ class UserStore(Protocol):
     def rotate_refresh(self, refresh_token: str) -> tuple[User, TokenPair]: ...
     def revoke_refresh(self, refresh_token: str) -> None: ...
     def revoke_all(self, user_id: int) -> None: ...
+    def begin_totp(self, username: str) -> str: ...
+    def confirm_totp(self, username: str, code: str) -> list[str]: ...
+    def verify_second_factor(self, user_id: int, code: str) -> User: ...
+    def disable_totp(self, username: str) -> None: ...
 
 
 def clean_username(username: str) -> str:
@@ -75,7 +85,10 @@ class SqliteUserStore:
                     active INTEGER NOT NULL DEFAULT 1,
                     failed_logins INTEGER NOT NULL DEFAULT 0,
                     locked_until TEXT NOT NULL DEFAULT '',
-                    created_at TEXT NOT NULL
+                    created_at TEXT NOT NULL,
+                    totp_secret TEXT NOT NULL DEFAULT '',
+                    totp_enabled INTEGER NOT NULL DEFAULT 0,
+                    totp_last_step INTEGER NOT NULL DEFAULT 0
                 );
                 CREATE TABLE IF NOT EXISTS refresh_tokens (
                     digest TEXT PRIMARY KEY,
@@ -83,8 +96,17 @@ class SqliteUserStore:
                     expires_at TEXT NOT NULL,
                     revoked INTEGER NOT NULL DEFAULT 0
                 );
+                CREATE TABLE IF NOT EXISTS recovery_codes (
+                    digest TEXT PRIMARY KEY,
+                    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                    used INTEGER NOT NULL DEFAULT 0
+                );
                 """
             )
+            known = {str(column["name"]) for column in db.execute("PRAGMA table_info(users)")}
+            for name, definition in TOTP_COLUMNS.items():  # a database made before two-factor sign-in existed
+                if name not in known:
+                    db.execute(f"ALTER TABLE users ADD COLUMN {name} {definition}")
 
     @contextmanager
     def _connect(self) -> Iterator[sqlite3.Connection]:
@@ -97,7 +119,9 @@ class SqliteUserStore:
 
     @staticmethod
     def _user(row: sqlite3.Row) -> User:
-        return User(int(row["id"]), str(row["username"]), _role(str(row["role"])), bool(row["active"]), str(row["practice"]))
+        return User(
+            int(row["id"]), str(row["username"]), _role(str(row["role"])), bool(row["active"]), str(row["practice"]), bool(row["totp_enabled"]),
+        )
 
     def create_user(self, username: str, password: str, role: Role, practice: str = DEFAULT_PRACTICE) -> User:
         name = clean_username(username)
@@ -144,7 +168,8 @@ class SqliteUserStore:
                 db.execute("UPDATE users SET failed_logins = ?, locked_until = ? WHERE id = ?", (0 if until else failed, until, row["id"]))
                 failure = AuthError("The username or password is not right.")
             else:
-                db.execute("UPDATE users SET failed_logins = 0, locked_until = '' WHERE id = ?", (row["id"],))
+                if not row["totp_enabled"]:  # with two-factor on, the count is cleared by the second factor, not by the password alone
+                    db.execute("UPDATE users SET failed_logins = 0, locked_until = '' WHERE id = ?", (row["id"],))
                 if security.needs_rehash(stored or ""):
                     db.execute("UPDATE users SET password_hash = ? WHERE id = ?", (security.hash_password(password), row["id"]))
         if failure is not None or row is None:  # the transaction has been committed: the failure count is kept
@@ -178,7 +203,7 @@ class SqliteUserStore:
             db.execute("UPDATE users SET role = ?, active = ? WHERE id = ?", (new_role, int(new_active), current.id))
             if not new_active or new_role != current.role:
                 db.execute("UPDATE refresh_tokens SET revoked = 1 WHERE user_id = ?", (current.id,))
-        return User(current.id, current.username, new_role, new_active, current.practice)
+        return replace(current, role=new_role, active=new_active)
 
     def issue_tokens(self, user: User) -> TokenPair:
         refresh = security.new_refresh_token()
@@ -224,6 +249,105 @@ class SqliteUserStore:
     def revoke_all(self, user_id: int) -> None:
         with self._connect() as db:
             db.execute("UPDATE refresh_tokens SET revoked = 1 WHERE user_id = ?", (user_id,))
+
+    # ---------- two-factor sign-in ----------
+    def begin_totp(self, username: str) -> str:
+        """Make a new secret for the user's authenticator app. It is not in force until `confirm_totp` has seen a code from it."""
+        name = username.strip().lower()
+        with self._connect() as db:
+            row = db.execute("SELECT * FROM users WHERE username = ?", (name,)).fetchone()
+            if row is None:
+                raise ValueError(f"There is no user '{name}'.")
+            if row["totp_enabled"]:
+                raise ValueError("Two-factor sign-in is already on. Turn it off first to set it up again.")
+            secret = security.new_totp_secret()
+            db.execute(
+                "UPDATE users SET totp_secret = ?, totp_last_step = 0 WHERE id = ?", (security.seal_totp_secret(secret), row["id"]),
+            )
+        return secret
+
+    def confirm_totp(self, username: str, code: str) -> list[str]:
+        """Turn two-factor sign-in on after a right code from the new secret, and return the recovery codes (shown only once)."""
+        name = username.strip().lower()
+        failure: AuthError | None = None
+        codes: list[str] = []
+        with self._connect() as db:
+            row = db.execute("SELECT * FROM users WHERE username = ?", (name,)).fetchone()
+            if row is None:
+                raise ValueError(f"There is no user '{name}'.")
+            if row["totp_enabled"]:
+                raise ValueError("Two-factor sign-in is already on.")
+            if not row["totp_secret"]:
+                raise ValueError("Start the setup first.")
+            failure = self._check_second_factor(db, row, code, pending=True)
+            if failure is None:
+                codes = security.new_recovery_codes()
+                db.execute("DELETE FROM recovery_codes WHERE user_id = ?", (row["id"],))
+                db.executemany(
+                    "INSERT INTO recovery_codes (digest, user_id) VALUES (?, ?)",
+                    [(security.recovery_code_digest(code), row["id"]) for code in codes],
+                )
+                db.execute("UPDATE users SET totp_enabled = 1 WHERE id = ?", (row["id"],))
+        if failure is not None:  # raised after the transaction, so the failure count is kept
+            raise failure
+        return codes
+
+    def verify_second_factor(self, user_id: int, code: str) -> User:
+        """The user, when `code` is a right authenticator code or an unused recovery code. Wrong codes count toward the same lock-out as wrong passwords."""
+        invalid = AuthError("The code is not right.")
+        failure: AuthError | None = None
+        with self._connect() as db:
+            row = db.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
+            if row is None or not row["active"] or not row["totp_enabled"]:
+                failure = invalid
+            else:
+                failure = self._check_second_factor(db, row, code, pending=False)
+        if failure is not None or row is None:
+            raise failure or invalid
+        return self._user(row)
+
+    def disable_totp(self, username: str) -> None:
+        """Turn two-factor sign-in off and forget the secret and the recovery codes. The user's sessions end."""
+        name = username.strip().lower()
+        with self._connect() as db:
+            row = db.execute("SELECT id FROM users WHERE username = ?", (name,)).fetchone()
+            if row is None:
+                raise ValueError(f"There is no user '{name}'.")
+            db.execute("UPDATE users SET totp_secret = '', totp_enabled = 0, totp_last_step = 0 WHERE id = ?", (row["id"],))
+            db.execute("DELETE FROM recovery_codes WHERE user_id = ?", (row["id"],))
+            db.execute("UPDATE refresh_tokens SET revoked = 1 WHERE user_id = ?", (row["id"],))
+
+    @staticmethod
+    def _check_second_factor(db: sqlite3.Connection, row: sqlite3.Row, code: str, *, pending: bool) -> AuthError | None:
+        """Check a code inside the caller's transaction and record the outcome; None means it was right. A recovery code is
+        tried first, so it works even when the stored secret can no longer be read."""
+        locked_until = str(row["locked_until"])
+        if locked_until and datetime.fromisoformat(locked_until) > _now():
+            return Locked(f"Too many wrong attempts. Try again in {LOCK_MINUTES} minutes.")
+        accepted = False
+        problem: AuthError | None = None
+        if not pending and security.looks_like_recovery_code(code):
+            used = db.execute(
+                "UPDATE recovery_codes SET used = 1 WHERE user_id = ? AND digest = ? AND used = 0",
+                (row["id"], security.recovery_code_digest(code)),
+            )
+            accepted = used.rowcount > 0
+        else:
+            try:
+                step = security.matching_totp_step(security.open_totp_secret(str(row["totp_secret"])), code.strip(), int(row["totp_last_step"]))
+            except security.TokenError:
+                problem = AuthError("The two-factor secret cannot be read. Ask an admin to reset your two-factor sign-in.")
+            else:
+                if step is not None:
+                    accepted = True
+                    db.execute("UPDATE users SET totp_last_step = ? WHERE id = ?", (step, row["id"]))
+        if accepted:
+            db.execute("UPDATE users SET failed_logins = 0, locked_until = '' WHERE id = ?", (row["id"],))
+            return None
+        failed = int(row["failed_logins"]) + 1
+        until = _stamp(_now() + timedelta(minutes=LOCK_MINUTES)) if failed >= MAX_FAILED_LOGINS else ""
+        db.execute("UPDATE users SET failed_logins = ?, locked_until = ? WHERE id = ?", (0 if until else failed, until, row["id"]))
+        return problem or AuthError("The code is not right.")
 
 
 def _role(value: str) -> Role:

@@ -1,4 +1,6 @@
 """User administration (admin only)."""
+from dataclasses import replace
+
 from fastapi import APIRouter, Depends, HTTPException, status
 
 from gst_auto.api.deps import UNPROCESSABLE, Admin, Store, exclusive
@@ -22,6 +24,18 @@ def create_user(body: UserCreateIn, admin: Admin, store: Store) -> UserOut:
         raise HTTPException(UNPROCESSABLE, str(exc)) from exc
     audit("user created", user=user.username, role=user.role, by=admin.username)
     return user_out(user)
+
+
+@router.delete("/{username}/totp", response_model=UserOut)
+def reset_totp(username: str, admin: Admin, store: Store) -> UserOut:
+    """Turn a user's two-factor sign-in off, for when they have lost their phone and recovery codes. Their sessions end, and
+    they can set it up again after signing in with their password."""
+    found = store.get(username)
+    if found is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, f"There is no user '{username}'.")
+    store.disable_totp(username)
+    audit("totp reset", user=found.username, by=admin.username)
+    return user_out(replace(found, totp_enabled=False))
 
 
 @router.patch("/{username}", response_model=UserOut, dependencies=[Depends(exclusive)])

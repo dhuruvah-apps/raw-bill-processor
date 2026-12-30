@@ -6,8 +6,22 @@ from fastapi import APIRouter, HTTPException, Request, Response, status
 from gst_auto.api import security
 from gst_auto.api.deps import UNPROCESSABLE, CurrentUser, Store
 from gst_auto.api.ratelimit import login_limiter
-from gst_auto.api.schemas import LoginIn, Message, PasswordChangeIn, RefreshIn, TokenOut, UserOut
-from gst_auto.api.users import AuthError, Locked
+from gst_auto.api.schemas import (
+    LoginIn,
+    LoginTotpIn,
+    Message,
+    MfaRequiredOut,
+    PasswordChangeIn,
+    RefreshIn,
+    TokenOut,
+    TotpDisableIn,
+    TotpEnabledOut,
+    TotpEnableIn,
+    TotpSetupIn,
+    TotpSetupOut,
+    UserOut,
+)
+from gst_auto.api.users import AuthError, Locked, UserStore
 from gst_auto.core.log_config import audit
 from gst_auto.models import TokenPair, User
 
@@ -20,7 +34,7 @@ CLIENT_HEADER = "X-GST-Client"  # a cookie-borne refresh must carry it: a page o
 
 
 def user_out(user: User) -> UserOut:
-    return UserOut(username=user.username, role=user.role, active=user.active, practice=user.practice)
+    return UserOut(username=user.username, role=user.role, active=user.active, practice=user.practice, totp_enabled=user.totp_enabled)
 
 
 def token_out(user: User, tokens: TokenPair, *, cookie: bool) -> TokenOut:
@@ -49,13 +63,28 @@ def _refresh_token(body: RefreshIn | None, request: Request) -> tuple[str, bool]
     return cookie, True
 
 
-@router.post("/login", response_model=TokenOut)
-def login(body: LoginIn, request: Request, response: Response, store: Store) -> TokenOut:
-    """Exchange a username and password for an access token (15 minutes) and a single-use refresh token. A browser sets
-    `use_cookie` so the refresh token never reaches its scripts."""
+def _address(request: Request) -> str:
+    """Who is signing in, for the rate limit and the log. Raises 429 when this address has tried too often."""
     address = request.client.host if request.client else "unknown"
     if not login_limiter.allow(address):
         raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, "Too many sign-in attempts. Wait a minute.", headers={"Retry-After": "60"})
+    return address
+
+
+def _signed_in(user: User, store: UserStore, request: Request, response: Response, *, cookie: bool, address: str, second_factor: bool) -> TokenOut:
+    audit("login", user=user.username, role=user.role, address=address, second_factor=second_factor)
+    tokens = store.issue_tokens(user)
+    if cookie:
+        _set_cookie(response, request, tokens.refresh_token)
+    return token_out(user, tokens, cookie=cookie)
+
+
+@router.post("/login", response_model=TokenOut | MfaRequiredOut)
+def login(body: LoginIn, request: Request, response: Response, store: Store) -> TokenOut | MfaRequiredOut:
+    """Exchange a username and password for an access token (15 minutes) and a single-use refresh token. A browser sets
+    `use_cookie` so the refresh token never reaches its scripts. A user with two-factor sign-in on gets `mfa_required`
+    and an `mfa_token` instead, and finishes with POST /auth/login/totp."""
+    address = _address(request)
     try:
         user = store.authenticate(body.username, body.password)
     except Locked as exc:
@@ -64,11 +93,30 @@ def login(body: LoginIn, request: Request, response: Response, store: Store) -> 
     except AuthError as exc:
         audit("login refused", user=body.username.strip().lower(), reason="credentials", address=address)
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, str(exc), headers={"WWW-Authenticate": "Bearer"}) from exc
-    audit("login", user=user.username, role=user.role, address=address)
-    tokens = store.issue_tokens(user)
-    if body.use_cookie:
-        _set_cookie(response, request, tokens.refresh_token)
-    return token_out(user, tokens, cookie=body.use_cookie)
+    if user.totp_enabled:
+        audit("login password accepted", user=user.username, address=address, waiting_for="second factor")
+        return MfaRequiredOut(mfa_token=security.create_mfa_token(user.id), expires_in=security.MFA_MINUTES * 60)
+    return _signed_in(user, store, request, response, cookie=body.use_cookie, address=address, second_factor=False)
+
+
+@router.post("/login/totp", response_model=TokenOut)
+def login_totp(body: LoginTotpIn, request: Request, response: Response, store: Store) -> TokenOut:
+    """The second step of signing in with two-factor on: the `mfa_token` from POST /auth/login and the code from the
+    authenticator app (or an unused recovery code). Wrong codes count toward the same lock-out as wrong passwords."""
+    address = _address(request)
+    try:
+        user_id = security.decode_mfa_token(body.mfa_token)
+    except security.TokenError as exc:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "That sign-in step has expired. Sign in again.", headers={"WWW-Authenticate": "Bearer"}) from exc
+    try:
+        user = store.verify_second_factor(user_id, body.code)
+    except Locked as exc:
+        audit("login refused", user=str(user_id), reason="locked", address=address)
+        raise HTTPException(status.HTTP_423_LOCKED, str(exc)) from exc
+    except AuthError as exc:
+        audit("login refused", user=str(user_id), reason="second factor", address=address)
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, str(exc), headers={"WWW-Authenticate": "Bearer"}) from exc
+    return _signed_in(user, store, request, response, cookie=body.use_cookie, address=address, second_factor=True)
 
 
 @router.post("/refresh", response_model=TokenOut)
@@ -113,3 +161,62 @@ def change_password(body: PasswordChangeIn, user: CurrentUser, store: Store) -> 
         raise HTTPException(UNPROCESSABLE, str(exc)) from exc
     audit("password changed", user=user.username)
     return Message(detail="Password changed. Sign in again.")
+
+
+# ---------- two-factor sign-in ----------
+def _password_is_right(store: UserStore, user: User, password: str) -> None:
+    try:
+        store.authenticate(user.username, password)
+    except AuthError as exc:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "The current password is not right.") from exc
+
+
+def _code_is_right(store: UserStore, user: User, code: str) -> None:
+    try:
+        store.verify_second_factor(user.id, code)
+    except Locked as exc:
+        raise HTTPException(status.HTTP_423_LOCKED, str(exc)) from exc
+    except AuthError as exc:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, str(exc)) from exc
+
+
+@router.post("/totp/setup", response_model=TotpSetupOut)
+def totp_setup(body: TotpSetupIn, user: CurrentUser, store: Store) -> TotpSetupOut:
+    """Start setting up two-factor sign-in: a new secret to put in an authenticator app, as text and as an otpauth:// address
+    for a QR code. It does nothing to sign-in until POST /auth/totp/enable has seen a code from the app. Asks for your
+    password, so a stolen access token cannot enrol someone else's phone. Calling it again makes a new secret."""
+    _password_is_right(store, user, body.current_password)
+    try:
+        secret = store.begin_totp(user.username)
+    except ValueError as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
+    audit("totp setup started", user=user.username)
+    return TotpSetupOut(secret=secret, otpauth_uri=security.totp_uri(secret, user.username))
+
+
+@router.post("/totp/enable", response_model=TotpEnabledOut)
+def totp_enable(body: TotpEnableIn, user: CurrentUser, store: Store) -> TotpEnabledOut:
+    """Turn two-factor sign-in on, with a code from the app that has the secret from the setup. The reply holds the one-time
+    recovery codes, which are shown only this once."""
+    try:
+        codes = store.confirm_totp(user.username, body.code)
+    except Locked as exc:
+        raise HTTPException(status.HTTP_423_LOCKED, str(exc)) from exc
+    except AuthError as exc:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
+    audit("totp enabled", user=user.username)
+    return TotpEnabledOut(recovery_codes=codes)
+
+
+@router.post("/totp/disable", response_model=Message)
+def totp_disable(body: TotpDisableIn, user: CurrentUser, store: Store) -> Message:
+    """Turn two-factor sign-in off. Needs your password and a current code (or an unused recovery code). Your sessions end."""
+    if not user.totp_enabled:
+        raise HTTPException(status.HTTP_409_CONFLICT, "Two-factor sign-in is not on.")
+    _password_is_right(store, user, body.current_password)
+    _code_is_right(store, user, body.code)
+    store.disable_totp(user.username)
+    audit("totp disabled", user=user.username, by=user.username)
+    return Message(detail="Two-factor sign-in is off. Sign in again.")

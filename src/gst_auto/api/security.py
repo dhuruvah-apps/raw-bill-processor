@@ -1,23 +1,34 @@
-"""Passwords, access tokens and the secret that signs them."""
+"""Passwords, access tokens, two-factor codes and the secret that signs them."""
 from __future__ import annotations
 
+import base64
 import hashlib
+import hmac
 import os
 import re
 import secrets
+import time
 from datetime import UTC, datetime, timedelta
 from typing import cast
 
 import jwt
+import pyotp
 from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerificationError
+from cryptography.fernet import Fernet, InvalidToken
+from pyotp.totp import TOTP
 
 from gst_auto.core import data_paths
 from gst_auto.models import DEFAULT_PRACTICE
 
 ACCESS_MINUTES = 15
 REFRESH_DAYS = 14
+MFA_MINUTES = 5  # how long after the password the second factor may be given
 MIN_PASSWORD_LENGTH = 12
+TOTP_PERIOD = 30
+TOTP_DIGITS = 6
+TOTP_ISSUER = "Raw Bill Processor"
+RECOVERY_CODE_COUNT = 10
 SECRET_VARIABLE = "GST_AUTO_API_SECRET"  # the name of the variable that may hold the key
 SECRET_FILE = "api_secret.key"  # where a generated key is kept, in data/
 MIN_SECRET_LENGTH = 32
@@ -107,3 +118,86 @@ def new_refresh_token() -> str:
 def refresh_token_digest(token: str) -> str:
     """What is stored for a refresh token: the token itself is never kept."""
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+# ---------- two-factor sign-in (TOTP) ----------
+def create_mfa_token(user_id: int) -> str:
+    """Proof that the password was right, good for a few minutes and only for giving the second factor. It is not an access token."""
+    now = datetime.now(UTC)
+    claims = {"iss": ISSUER, "typ": "mfa", "sub": str(user_id), "iat": now, "exp": now + timedelta(minutes=MFA_MINUTES), "jti": secrets.token_hex(8)}
+    return jwt.encode(claims, signing_secret(), algorithm=ALGORITHM)
+
+
+def decode_mfa_token(token: str) -> int:
+    """The user id in a valid mfa token. Raises TokenError for anything else, an access token included."""
+    try:
+        claims = cast("dict[str, object]", jwt.decode(token, signing_secret(), algorithms=[ALGORITHM], issuer=ISSUER, options={"require": ["exp", "sub"]}))
+        if claims.get("typ") != "mfa":
+            raise TokenError("not an mfa token")
+        return int(str(claims["sub"]))
+    except (jwt.PyJWTError, ValueError) as exc:
+        raise TokenError(str(exc)) from exc
+
+
+def new_totp_secret() -> str:
+    return pyotp.random_base32()
+
+
+def totp_uri(secret: str, username: str) -> str:
+    """The otpauth:// address an authenticator app reads from a QR code."""
+    return TOTP(secret, digits=TOTP_DIGITS, interval=TOTP_PERIOD).provisioning_uri(name=username, issuer_name=TOTP_ISSUER)
+
+
+def clock() -> float:
+    """Seconds since 1970, for the time step of a code; one place to change when a test needs another time."""
+    return time.time()
+
+
+def matching_totp_step(secret: str, code: str, after_step: int, now: float | None = None) -> int | None:
+    """The time step `code` is the code of, or None. The step before and after the current one are accepted (clocks differ a
+    little), but never one at or before `after_step`, so a code that was used once cannot be used again."""
+    if len(code) != TOTP_DIGITS or not code.isdigit():
+        return None
+    totp = TOTP(secret, digits=TOTP_DIGITS, interval=TOTP_PERIOD)
+    current = int((clock() if now is None else now) // TOTP_PERIOD)
+    for step in (current - 1, current, current + 1):
+        if step > after_step and hmac.compare_digest(totp.at(step * TOTP_PERIOD), code):
+            return step
+    return None
+
+
+def _secret_box() -> Fernet:
+    key = hashlib.sha256(b"gst-auto totp secret v1" + signing_secret().encode("utf-8")).digest()
+    return Fernet(base64.urlsafe_b64encode(key))
+
+
+def seal_totp_secret(secret: str) -> str:
+    """The secret as it is stored: encrypted with a key made from the signing secret, so the database alone does not give it up."""
+    return _secret_box().encrypt(secret.encode("utf-8")).decode("ascii")
+
+
+def open_totp_secret(sealed: str) -> str:
+    """The secret again. Raises TokenError when it cannot be read, which happens after the signing secret was changed."""
+    try:
+        return _secret_box().decrypt(sealed.encode("ascii")).decode("utf-8")
+    except InvalidToken as exc:
+        raise TokenError("the two-factor secret cannot be read with the current signing secret") from exc
+
+
+def new_recovery_codes() -> list[str]:
+    """One-time codes for when the phone is lost, like ``1a2b3-c4d5e-6f708-9a0b1``; shown once and stored only as digests."""
+    codes: list[str] = []
+    for _ in range(RECOVERY_CODE_COUNT):
+        raw = secrets.token_hex(10)
+        codes.append("-".join(raw[i : i + 5] for i in range(0, 20, 5)))
+    return codes
+
+
+def recovery_code_digest(code: str) -> str:
+    """The digest of a recovery code typed with or without dashes, spaces and capitals."""
+    plain = re.sub(r"[\s-]", "", code).lower()
+    return hashlib.sha256(plain.encode("utf-8")).hexdigest()
+
+
+def looks_like_recovery_code(code: str) -> bool:
+    return re.fullmatch(r"[0-9a-f]{20}", re.sub(r"[\s-]", "", code).lower()) is not None

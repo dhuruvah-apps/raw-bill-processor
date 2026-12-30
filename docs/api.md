@@ -59,6 +59,31 @@ the web app's address; `*` is refused because the API uses credentials.
 | Account changes | Disabling a user or changing their role works on their current token at once |
 | Errors | The same 401 for a wrong password and an unknown user |
 
+### Two-factor sign-in (authenticator app)
+
+Any user can turn on a time-based one-time code (TOTP), the kind Google Authenticator, Microsoft Authenticator and
+similar apps make. It is optional for now; admins and anyone who can reach the internet-facing API should use it.
+
+1. `POST /auth/totp/setup` with `{"current_password"}` returns a `secret` and an `otpauth_uri` to show as a QR code. It
+   asks for the password so that a stolen access token cannot enrol someone else's phone. Nothing about signing in
+   changes yet.
+2. `POST /auth/totp/enable` with `{"code"}` (six digits from the app) turns it on and returns 10 **recovery codes**, shown
+   only once. They are one-time codes for a lost phone and are stored only as digests.
+3. From then on `POST /auth/login` with the right password answers `{"mfa_required": true, "mfa_token", "expires_in": 300}`
+   and **no tokens**. `POST /auth/login/totp` with `{"mfa_token", "code", "use_cookie"}` finishes the sign-in. `code` is
+   the app's six digits or an unused recovery code. Users without two-factor are not affected.
+4. `POST /auth/totp/disable` with `{"current_password", "code"}` turns it off and ends the user's sessions.
+
+A code works once (the previous and next 30-second step are accepted, for clocks that differ a little). Wrong codes
+count toward the same lock-out as wrong passwords (5 in a row lock the account for 15 minutes), and signing in again
+with the password does not clear that count. `GET /auth/me` shows `totp_enabled`.
+
+**Lost phone:** an admin can turn it off with `DELETE /users/{username}/totp`. If the only admin is locked out, run
+`poetry run gst-api reset-totp <username>` on the server.
+
+The secret is stored encrypted with a key made from the signing key. **If you change `GST_AUTO_API_SECRET`, stored
+secrets can no longer be read**: those users sign in with a recovery code, or an admin resets their two-factor.
+
 ## Roles
 
 | Role | May |
@@ -74,8 +99,8 @@ A role may do everything the ones before it may. The last active admin cannot be
 | Group | Endpoints |
 | --- | --- |
 | **system** | `GET /system/health` (public), `GET /system/version`, `GET /system/logs`, `GET /system/logs/{id}?lines=` (admin) |
-| **auth** | `POST /auth/login`, `/auth/refresh`, `/auth/logout`, `/auth/change-password`; `GET /auth/me` |
-| **users** (admin) | `GET /users`, `POST /users`, `PATCH /users/{username}` (role, active, new password) |
+| **auth** | `POST /auth/login`, `/auth/login/totp`, `/auth/refresh`, `/auth/logout`, `/auth/change-password`; `/auth/totp/setup`, `/enable`, `/disable`; `GET /auth/me` |
+| **users** (admin) | `GET /users`, `POST /users`, `PATCH /users/{username}` (role, active, new password), `DELETE /users/{username}/totp` (reset two-factor) |
 | **settings** | `GET /settings`, `PUT /settings`, `POST /settings/reset` (admin to change); `GET`/`PUT /settings/secrets` (admin) |
 | **master-data** | `GET /master-data`; for `clients` and `vendors`: list, `GET`/`POST`/`PUT`/`DELETE`, `POST …/import` (file upload), `GET …/template?format=xlsx|csv` |
 | **bills** | `GET /bills` (filters, paging), `GET /bills/summary`, `GET /bills/{hash}`, `GET /bills/{hash}/source` (the original file), `PATCH /bills/{hash}` (correct), `POST /bills/{hash}/decision` (approve or reject), `POST /bills/queue`; jobs: `POST /bills/process`, `POST /bills/retry` |
@@ -246,12 +271,12 @@ Creating a client, or importing new ones, also creates its folders, as the deskt
 
 ## What is recorded
 
-Every sign-in (and refusal), user change, settings change, master-data change and log read is an audit line in
+Every sign-in (and refusal), user change, two-factor change, settings change, master-data change and log read is an audit line in
 `logs\api\`, with who did it. See [Logs](logging.md).
 
 ## Still to come
 
-Later steps: the parked GSTR-2B and GSTR-3B modules, moving the desktop app onto the API, sign-in through an
-identity provider (OpenID Connect) with two-factor, and several practices in one deployment are later steps; the
+Later steps: the parked GSTR-2B and GSTR-3B modules, moving the desktop app onto the API, making two-factor required
+for admins, sign-in through an identity provider (OpenID Connect), and several practices in one deployment; the
 user store sits behind a small interface and every user already carries a `practice`, so they can be added without
 rewriting the routers.

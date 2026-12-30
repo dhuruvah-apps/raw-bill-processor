@@ -16,7 +16,7 @@ class User:
     role: Role
     active: bool = True
     practice: str = DEFAULT_PRACTICE
-
+    totp_enabled: bool = False  # two-factor sign-in (an authenticator app) is on
     def allows(self, needed: Role) -> bool:
         """Whether this user's role is at least `needed`."""
         return ROLES.index(self.role) >= ROLES.index(needed)

@@ -1,4 +1,5 @@
-"""Command line for the API: `gst-api serve` runs the server, `gst-api create-admin` makes the first user."""
+"""Command line for the API: `gst-api serve` runs the server, `gst-api create-admin` makes the first user, and
+`gst-api reset-totp` turns off a user's two-factor sign-in."""
 import argparse
 import getpass
 import sys
@@ -44,6 +45,20 @@ def create_admin(username: str, password: str | None) -> int:
     return 0
 
 
+def reset_totp(username: str) -> int:
+    """For an admin who has lost their phone and recovery codes, when no other admin can reset them through the API."""
+    ensure_workspace_files()
+    setup_logging("api")
+    store = SqliteUserStore()
+    if store.get(username) is None:
+        print(f"There is no user '{username}'.", file=sys.stderr)
+        return 1
+    store.disable_totp(username)
+    audit("totp reset", user=username.strip().lower(), by="command line")
+    print(f"Two-factor sign-in is off for '{username.strip().lower()}'. They can set it up again after signing in.")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="gst-api", description="Raw Bill Processor REST API")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -54,9 +69,13 @@ def main(argv: list[str] | None = None) -> int:
     admin = commands.add_parser("create-admin", help="create an admin user")
     admin.add_argument("username")
     admin.add_argument("--password", help="the password (asked for when left out, which keeps it out of your shell history)")
+    reset = commands.add_parser("reset-totp", help="turn off a user's two-factor sign-in (lost phone and recovery codes)")
+    reset.add_argument("username")
     args = parser.parse_args(argv)
     if args.command == "serve":
         return serve(args.host, args.port, behind_proxy=args.behind_proxy)
+    if args.command == "reset-totp":
+        return reset_totp(args.username)
     return create_admin(args.username, args.password)
 
 

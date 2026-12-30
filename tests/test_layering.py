@@ -9,7 +9,7 @@ from pathlib import Path
 import gst_auto
 
 PACKAGE = Path(gst_auto.__file__).parent
-SERVER_LIBRARIES = ("fastapi", "uvicorn", "starlette", "pydantic", "jwt", "argon2", "multipart")
+SERVER_LIBRARIES = ("fastapi", "uvicorn", "starlette", "pydantic", "jwt", "argon2", "multipart", "pyotp")
 DESKTOP_LIBRARIES = ("PySide6", "shiboken6")
 
 

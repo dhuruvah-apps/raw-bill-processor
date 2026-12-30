@@ -16,6 +16,7 @@ class UserOut(BaseModel):
     role: Role
     active: bool
     practice: str
+    totp_enabled: bool = Field(default=False, description="Two-factor sign-in with an authenticator app is on.")
 
 
 class LoginIn(BaseModel):
@@ -37,6 +38,42 @@ class TokenOut(BaseModel):
 
 class RefreshIn(BaseModel):
     refresh_token: str | None = Field(default=None, max_length=200, description="Left out when the cookie is used.")
+
+
+class MfaRequiredOut(BaseModel):
+    """The answer to a right password when the user has two-factor sign-in on: no tokens yet."""
+
+    mfa_required: Literal[True] = True
+    mfa_token: str = Field(description="Send it with the 6-digit code (or a recovery code) to POST /auth/login/totp. Good for a few minutes.")
+    expires_in: int
+
+
+class LoginTotpIn(BaseModel):
+    mfa_token: str = Field(max_length=2000)
+    code: str = Field(max_length=40, description="The 6-digit code from the authenticator app, or an unused recovery code.")
+    use_cookie: bool = Field(default=False, description="As for POST /auth/login.")
+
+
+class TotpSetupIn(BaseModel):
+    current_password: str = Field(max_length=256)
+
+
+class TotpSetupOut(BaseModel):
+    secret: str = Field(description="For typing into an authenticator app by hand.")
+    otpauth_uri: str = Field(description="For a QR code; the app reads the secret from it.")
+
+
+class TotpEnableIn(BaseModel):
+    code: str = Field(max_length=10, description="A 6-digit code from the authenticator app that has the new secret.")
+
+
+class TotpEnabledOut(BaseModel):
+    recovery_codes: list[str] = Field(description="One-time codes for when the phone is lost. They are shown only now: keep them safe.")
+
+
+class TotpDisableIn(BaseModel):
+    current_password: str = Field(max_length=256)
+    code: str = Field(max_length=40, description="A 6-digit code or an unused recovery code.")
 
 
 class PasswordChangeIn(BaseModel):
