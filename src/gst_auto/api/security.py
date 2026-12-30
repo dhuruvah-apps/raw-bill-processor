@@ -19,7 +19,7 @@ from cryptography.fernet import Fernet, InvalidToken
 from pyotp.totp import TOTP
 
 from gst_auto.core import data_paths
-from gst_auto.models import DEFAULT_PRACTICE
+from gst_auto.models import DEFAULT_PRACTICE, ROLES, Role
 
 ACCESS_MINUTES = 15
 REFRESH_DAYS = 14
@@ -30,6 +30,8 @@ TOTP_DIGITS = 6
 TOTP_ISSUER = "Raw Bill Processor"
 RECOVERY_CODE_COUNT = 10
 SECRET_VARIABLE = "GST_AUTO_API_SECRET"  # the name of the variable that may hold the key
+REQUIRE_TOTP_VARIABLE = "GST_AUTO_API_REQUIRE_TOTP"  # the weakest role that must use two-factor sign-in, or "off"
+DEFAULT_REQUIRE_TOTP = "admin"
 SECRET_FILE = "api_secret.key"  # where a generated key is kept, in data/
 MIN_SECRET_LENGTH = 32
 ALGORITHM = "HS256"
@@ -141,6 +143,24 @@ def decode_mfa_token(token: str) -> int:
 
 def new_totp_secret() -> str:
     return pyotp.random_base32()
+
+
+def totp_required_from() -> Role | None:
+    """The weakest role that must use two-factor sign-in (that role and every stronger one), or None when it is optional for
+    all. From GST_AUTO_API_REQUIRE_TOTP: ``off``, ``viewer``, ``operator`` or ``admin`` (the default). Raises RuntimeError for
+    anything else, so a typo stops the server instead of switching the protection off."""
+    value = os.environ.get(REQUIRE_TOTP_VARIABLE, "").strip().lower() or DEFAULT_REQUIRE_TOTP
+    if value == "off":
+        return None
+    for role in ROLES:
+        if value == role:
+            return role
+    raise RuntimeError(f"{REQUIRE_TOTP_VARIABLE} must be off, viewer, operator or admin (it is '{value}').")
+
+
+def totp_required_for(role: Role) -> bool:
+    weakest = totp_required_from()
+    return weakest is not None and ROLES.index(role) >= ROLES.index(weakest)
 
 
 def totp_uri(secret: str, username: str) -> str:

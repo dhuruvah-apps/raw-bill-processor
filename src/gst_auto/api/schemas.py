@@ -17,6 +17,9 @@ class UserOut(BaseModel):
     active: bool
     practice: str
     totp_enabled: bool = Field(default=False, description="Two-factor sign-in with an authenticator app is on.")
+    mfa_setup_required: bool = Field(
+        default=False, description="This role must use two-factor sign-in and it is not set up: only /auth/me, /auth/totp/setup, /auth/totp/enable and /auth/change-password work until it is.",
+    )
 
 
 class LoginIn(BaseModel):

@@ -10,6 +10,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
 
 from gst_auto import __version__
+from gst_auto.api import security
 from gst_auto.api.routers import (
     auth,
     bills,
@@ -56,6 +57,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
 
 def create_app() -> FastAPI:
+    security.totp_required_from()  # a mistyped setting stops the server here, not at the first request
     docs = os.environ.get(DOCS_VARIABLE, "") == "1"
     app = FastAPI(
         title="Raw Bill Processor API", version=__version__, lifespan=lifespan,

@@ -34,10 +34,7 @@ Store = Annotated[UserStore, Depends(get_store)]
 Jobs = Annotated[JobManager, Depends(get_jobs)]
 
 
-def current_user(
-    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)], store: Store,
-) -> User:
-    """The signed-in user. The account is read on every call, so disabling it or changing its role takes effect at once."""
+def _signed_in_user(credentials: HTTPAuthorizationCredentials | None, store: UserStore) -> User:
     unauthorised = HTTPException(
         status.HTTP_401_UNAUTHORIZED, "Sign in first.", headers={"WWW-Authenticate": "Bearer"},
     )
@@ -53,7 +50,31 @@ def current_user(
     return user
 
 
+def setup_user(
+    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)], store: Store,
+) -> User:
+    """The signed-in user, even one who still has to set up two-factor sign-in. Only the endpoints that let them do that,
+    and see who they are, use this; everything else uses `current_user`."""
+    return _signed_in_user(credentials, store)
+
+
+def current_user(
+    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)], store: Store,
+) -> User:
+    """The signed-in user. The account is read on every call, so disabling it or changing its role takes effect at once.
+    A user whose role must use two-factor sign-in (GST_AUTO_API_REQUIRE_TOTP) but has not set it up is answered 403 until
+    they have."""
+    user = _signed_in_user(credentials, store)
+    if security.totp_required_for(user.role) and not user.totp_enabled:
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN,
+            {"code": "mfa_setup_required", "message": "Set up two-factor sign-in first (POST /auth/totp/setup, then /auth/totp/enable)."},
+        )
+    return user
+
+
 CurrentUser = Annotated[User, Depends(current_user)]
+SetupUser = Annotated[User, Depends(setup_user)]
 
 
 def require(role: Role) -> Callable[[User], User]:

@@ -4,7 +4,7 @@ import logging
 from fastapi import APIRouter, HTTPException, Request, Response, status
 
 from gst_auto.api import security
-from gst_auto.api.deps import UNPROCESSABLE, CurrentUser, Store
+from gst_auto.api.deps import UNPROCESSABLE, CurrentUser, SetupUser, Store
 from gst_auto.api.ratelimit import login_limiter
 from gst_auto.api.schemas import (
     LoginIn,
@@ -34,7 +34,10 @@ CLIENT_HEADER = "X-GST-Client"  # a cookie-borne refresh must carry it: a page o
 
 
 def user_out(user: User) -> UserOut:
-    return UserOut(username=user.username, role=user.role, active=user.active, practice=user.practice, totp_enabled=user.totp_enabled)
+    return UserOut(
+        username=user.username, role=user.role, active=user.active, practice=user.practice, totp_enabled=user.totp_enabled,
+        mfa_setup_required=security.totp_required_for(user.role) and not user.totp_enabled,
+    )
 
 
 def token_out(user: User, tokens: TokenPair, *, cookie: bool) -> TokenOut:
@@ -144,12 +147,14 @@ def logout(request: Request, response: Response, store: Store, body: RefreshIn |
 
 
 @router.get("/me", response_model=UserOut)
-def me(user: CurrentUser) -> UserOut:
+def me(user: SetupUser) -> UserOut:
+    """Who you are. `mfa_setup_required` says that your role must use two-factor sign-in and you have not set it up yet:
+    until you have, every other endpoint answers 403 `mfa_setup_required`."""
     return user_out(user)
 
 
 @router.post("/change-password", response_model=Message)
-def change_password(body: PasswordChangeIn, user: CurrentUser, store: Store) -> Message:
+def change_password(body: PasswordChangeIn, user: SetupUser, store: Store) -> Message:
     """Change your own password. Every session of yours is signed out, including this one's refresh token."""
     try:
         store.authenticate(user.username, body.current_password)
@@ -181,7 +186,7 @@ def _code_is_right(store: UserStore, user: User, code: str) -> None:
 
 
 @router.post("/totp/setup", response_model=TotpSetupOut)
-def totp_setup(body: TotpSetupIn, user: CurrentUser, store: Store) -> TotpSetupOut:
+def totp_setup(body: TotpSetupIn, user: SetupUser, store: Store) -> TotpSetupOut:
     """Start setting up two-factor sign-in: a new secret to put in an authenticator app, as text and as an otpauth:// address
     for a QR code. It does nothing to sign-in until POST /auth/totp/enable has seen a code from the app. Asks for your
     password, so a stolen access token cannot enrol someone else's phone. Calling it again makes a new secret."""
@@ -195,7 +200,7 @@ def totp_setup(body: TotpSetupIn, user: CurrentUser, store: Store) -> TotpSetupO
 
 
 @router.post("/totp/enable", response_model=TotpEnabledOut)
-def totp_enable(body: TotpEnableIn, user: CurrentUser, store: Store) -> TotpEnabledOut:
+def totp_enable(body: TotpEnableIn, user: SetupUser, store: Store) -> TotpEnabledOut:
     """Turn two-factor sign-in on, with a code from the app that has the secret from the setup. The reply holds the one-time
     recovery codes, which are shown only this once."""
     try:

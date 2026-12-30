@@ -4,6 +4,7 @@ import argparse
 import getpass
 import sys
 
+from gst_auto.api import security
 from gst_auto.api.users import SqliteUserStore
 from gst_auto.core.bootstrap import ensure_workspace_files
 from gst_auto.core.log_config import audit, setup_logging
@@ -42,6 +43,8 @@ def create_admin(username: str, password: str | None) -> int:
         return 1
     audit("user created", user=user.username, role="admin", by="command line")
     print(f"Admin '{user.username}' created.")
+    if security.totp_required_for("admin"):
+        print("Admins must set up two-factor sign-in with an authenticator app on first sign-in (POST /auth/totp/setup).")
     return 0
 
 

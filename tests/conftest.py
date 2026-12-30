@@ -25,6 +25,13 @@ def program_steps_are_logged() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def two_factor_is_not_required(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The API requires two-factor sign-in from admins by default; most tests sign in as one without it. The tests of
+    that rule set the variable themselves."""
+    monkeypatch.setenv("GST_AUTO_API_REQUIRE_TOTP", "off")
+
+
+@pytest.fixture(autouse=True)
 def isolated_settings(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch) -> Path:
     """Every test reads its own settings file, never the one in the real data folder. Screens that start with the
     default period get 11-2026, as the tests were written for."""

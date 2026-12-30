@@ -15,6 +15,7 @@ from gst_auto.api.app import create_app
 from gst_auto.api.ratelimit import login_limiter
 from gst_auto.api.users import DATABASE_FILE, MAX_FAILED_LOGINS, SqliteUserStore
 from gst_auto.core import data_paths
+from gst_auto.models import Role
 from tests.api_helpers import PASSWORD, sign_in, url
 from tests.sample_clients import Workspace
 
@@ -280,3 +281,77 @@ def test_a_user_database_from_before_two_factor_is_upgraded(tmp_path: Path) -> N
     assert user is not None and user.totp_enabled is False
     assert store.authenticate("old", PASSWORD).username == "old"
     assert store.begin_totp("old")
+
+
+# ---------- making it required ----------
+def test_admins_must_use_two_factor_unless_the_setting_says_otherwise(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv(security.REQUIRE_TOTP_VARIABLE)
+    assert security.totp_required_from() == "admin"
+
+    monkeypatch.setenv(security.REQUIRE_TOTP_VARIABLE, " Off ")
+    assert security.totp_required_from() is None
+
+
+def test_a_mistyped_setting_stops_the_server_instead_of_switching_the_rule_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(security.REQUIRE_TOTP_VARIABLE, "admins")
+
+    with pytest.raises(RuntimeError, match="must be off, viewer, operator or admin"):
+        create_app()
+
+
+@pytest.mark.parametrize(
+    ("policy", "role", "restricted"),
+    [
+        ("off", "admin", False),
+        ("admin", "admin", True),
+        ("admin", "operator", False),
+        ("operator", "operator", True),
+        ("operator", "admin", True),
+        ("operator", "viewer", False),
+        ("viewer", "viewer", True),
+    ],
+)
+def test_the_setting_names_the_weakest_role_that_must_use_it(
+    api: TestClient, monkeypatch: pytest.MonkeyPatch, policy: str, role: Role, restricted: bool
+) -> None:
+    monkeypatch.setenv(security.REQUIRE_TOTP_VARIABLE, policy)
+    SqliteUserStore().create_user("asha", PASSWORD, role)
+    signed_in = api.post(url("/auth/login"), json={"username": "asha", "password": PASSWORD}).json()
+    headers = bearer(signed_in["access_token"])
+
+    version = api.get(url("/system/version"), headers=headers)
+    me = api.get(url("/auth/me"), headers=headers)
+
+    assert version.status_code == (403 if restricted else 200)
+    assert signed_in["user"]["mfa_setup_required"] is restricted and me.json()["mfa_setup_required"] is restricted
+
+
+def test_a_user_who_must_use_it_can_only_set_it_up_until_they_have(api: TestClient, clock: Clock, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(security.REQUIRE_TOTP_VARIABLE, "admin")
+    SqliteUserStore().create_user("boss", PASSWORD, "admin")
+    signed_in = api.post(url("/auth/login"), json={"username": "boss", "password": PASSWORD})
+    headers = bearer(signed_in.json()["access_token"])  # tokens are issued, or they could not set it up
+
+    blocked = api.get(url("/settings"), headers=headers)
+    users = api.get(url("/users"), headers=headers)
+    secret = api.post(url("/auth/totp/setup"), headers=headers, json={"current_password": PASSWORD}).json()["secret"]
+    api.post(url("/auth/totp/enable"), headers=headers, json={"code": clock.code(secret)})
+    allowed = api.get(url("/settings"), headers=headers)
+
+    assert blocked.status_code == users.status_code == 403
+    assert blocked.json()["detail"]["code"] == "mfa_setup_required" and "/auth/totp/setup" in blocked.json()["detail"]["message"]
+    assert allowed.status_code == 200  # the rule is about the account, so the same token works once it is set up
+    assert api.get(url("/auth/me"), headers=headers).json()["mfa_setup_required"] is False
+
+
+def test_turning_it_off_puts_a_user_who_must_use_it_back_to_setting_it_up(api: TestClient, clock: Clock, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(security.REQUIRE_TOTP_VARIABLE, "operator")
+    secret, _ = enrol(api, clock)  # an operator, who must use it
+    tokens = finish(api, login(api)["mfa_token"], clock.code(secret)).json()
+
+    assert server.main(["reset-totp", "asha"]) == 0
+
+    again = api.post(url("/auth/login"), json={"username": "asha", "password": PASSWORD}).json()
+    assert again["user"]["mfa_setup_required"] is True
+    assert api.get(url("/system/version"), headers=bearer(again["access_token"])).status_code == 403
+    assert api.get(url("/system/version"), headers=bearer(tokens["access_token"])).status_code == 403  # the old token too

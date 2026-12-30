@@ -38,6 +38,8 @@ The server writes to `logs\api\`.
 6. **Back up and protect `data\`** (it holds `api_users.sqlite3`, `api_secret.key` and the master files) and `.env`.
 7. **Keep the machine updated** and restrict who can reach it (a firewall or VPN allow-list is stronger than any
    login).
+8. **Keep two-factor required** (`GST_AUTO_API_REQUIRE_TOTP`, admins by default; `operator` or `viewer` to extend it)
+   and keep each user's recovery codes somewhere safe. See [Signing in](#two-factor-sign-in-authenticator-app).
 
 ## Signing in
 
@@ -62,7 +64,15 @@ the web app's address; `*` is refused because the API uses credentials.
 ### Two-factor sign-in (authenticator app)
 
 Any user can turn on a time-based one-time code (TOTP), the kind Google Authenticator, Microsoft Authenticator and
-similar apps make. It is optional for now; admins and anyone who can reach the internet-facing API should use it.
+similar apps make. **Admins must use it by default.** `GST_AUTO_API_REQUIRE_TOTP` names the weakest role that must:
+`admin` (the default), `operator` (operators and admins), `viewer` (everyone) or `off`. Anything else stops the server
+at start, so a typo cannot switch the rule off.
+
+A user who must use it but has not set it up can still sign in (with the password alone, or they could not set it
+up), but every endpoint except `GET /auth/me`, `POST /auth/totp/setup`, `POST /auth/totp/enable` and
+`POST /auth/change-password` answers **403** `mfa_setup_required`. `mfa_setup_required` in the sign-in reply and in
+`GET /auth/me` says so. The rule is about the account, not the token: the same token works as soon as two-factor is
+on, and a user whose two-factor is reset goes back to setting it up. Run `gst-api create-admin`, sign in, set it up.
 
 1. `POST /auth/totp/setup` with `{"current_password"}` returns a `secret` and an `otpauth_uri` to show as a QR code. It
    asks for the password so that a stolen access token cannot enrol someone else's phone. Nothing about signing in
@@ -71,7 +81,7 @@ similar apps make. It is optional for now; admins and anyone who can reach the i
    only once. They are one-time codes for a lost phone and are stored only as digests.
 3. From then on `POST /auth/login` with the right password answers `{"mfa_required": true, "mfa_token", "expires_in": 300}`
    and **no tokens**. `POST /auth/login/totp` with `{"mfa_token", "code", "use_cookie"}` finishes the sign-in. `code` is
-   the app's six digits or an unused recovery code. Users without two-factor are not affected.
+   the app's six digits or an unused recovery code. Users who do not have it on, and are not required to, are not affected.
 4. `POST /auth/totp/disable` with `{"current_password", "code"}` turns it off and ends the user's sessions.
 
 A code works once (the previous and next 30-second step are accepted, for clocks that differ a little). Wrong codes
@@ -276,7 +286,7 @@ Every sign-in (and refusal), user change, two-factor change, settings change, ma
 
 ## Still to come
 
-Later steps: the parked GSTR-2B and GSTR-3B modules, moving the desktop app onto the API, making two-factor required
-for admins, sign-in through an identity provider (OpenID Connect), and several practices in one deployment; the
+Later steps: the parked GSTR-2B and GSTR-3B modules, moving the desktop app onto the API, sign-in through an identity
+provider (OpenID Connect), and several practices in one deployment; the
 user store sits behind a small interface and every user already carries a `practice`, so they can be added without
 rewriting the routers.
