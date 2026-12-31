@@ -50,6 +50,8 @@ nav:
   - Developer guide:
       - Releasing: releasing.md
       - Extraction accuracy: extraction-accuracy.md
+      - Real-data rehearsal: rehearsal.md
+      - Questions for your CA: ca-review.md
       - Documentation: contributing-docs.md
       - API reference: reference.md
   - Changelog: changelog.md
