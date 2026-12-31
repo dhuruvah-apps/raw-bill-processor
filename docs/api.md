@@ -369,11 +369,30 @@ Creating a client, or importing new ones, also creates its folders, as the deskt
 Every sign-in (and refusal), user change, two-factor change, settings change, master-data change and log read is an audit line in
 `logs\api\`, with who did it. See [Logs](logging.md).
 
+## Several practices
+
+One server serves **one practice**: its workspace folder, its `.env`, its users and its job queue. To serve several
+practices, run one server per practice, each with its own workspace, port and signing key, and let the reverse proxy
+pick by host name:
+
+```powershell
+$env:GST_AUTO_HOME = "D:\practices\asha"; $env:GST_AUTO_API_SECRET = "<key for asha>"; poetry run gst-api serve --port 8001 --behind-proxy
+$env:GST_AUTO_HOME = "D:\practices\ravi"; $env:GST_AUTO_API_SECRET = "<key for ravi>"; poetry run gst-api serve --port 8002 --behind-proxy
+```
+
+Send `asha.example.com` to port 8001 and `ravi.example.com` to port 8002, and give each its own
+`GST_AUTO_API_ALLOWED_HOSTS`, `GST_AUTO_API_CORS_ORIGINS` and OIDC settings. This keeps client records, users, secrets
+(Gemini key, Gmail password) and background jobs apart by construction, so one practice can never see another's data,
+and one slow job never holds up another practice. It is also why the rule above of one worker per server still holds.
+
+The data folders are fixed when the program starts, so a single server cannot switch between workspaces per request. A
+shared server would first need every module that reads the workspace changed, and one mistake there would show one
+practice's clients to another. If you ever need one sign-in across practices, put it in front (an identity provider)
+rather than inside this server.
+
 ## Still to come
 
-Later steps: the parked GSTR-3B and challan modules (after a chartered accountant has confirmed the set-off rules) and
-several practices in one deployment; the user store sits behind a small interface and every user already carries a
-`practice`, so they can be added without rewriting the routers.
+Later steps: the parked GSTR-3B and challan modules, after a chartered accountant has confirmed the set-off rules.
 
 The desktop app is not being moved onto the API. Its dialogs hold no data logic: they call the same pipeline functions
 as the routers, and a test keeps the two from importing each other. The web app is the interface that grows from here.
