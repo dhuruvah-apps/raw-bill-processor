@@ -1,6 +1,8 @@
 """The bills, jobs and cookie-refresh parts of the REST API."""
+import json
 import logging
 import threading
+import time
 from collections.abc import Iterator
 
 import pandas as pd
@@ -10,6 +12,7 @@ from fastapi.testclient import TestClient
 from gst_auto.api import locking
 from gst_auto.api.app import create_app
 from gst_auto.api.ratelimit import login_limiter
+from gst_auto.api.routers import jobs as job_routes
 from gst_auto.api.users import SqliteUserStore
 from gst_auto.pipeline import bill_edit, bill_review, intake
 from tests.api_helpers import PASSWORD, jobs_of, sign_in, url
@@ -214,6 +217,44 @@ def test_processing_bills_runs_as_a_job_with_progress_and_a_result(
     assert polled["submitted_by"] == "operator-user" and polled["finished_at"]
     assert [item["id"] for item in api.get(url("/jobs"), headers=operator).json()] == [job.id]
     assert api.get(url("/jobs/nope"), headers=operator).status_code == 404
+
+
+def test_a_job_can_be_followed_as_a_stream_of_snapshots_that_ends_with_its_last_state(
+    api: TestClient, workspace: Workspace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seed(workspace, ("INV-1", "h1", ""))
+    release = threading.Event()
+    log = logging.getLogger("gst_auto.pipeline.intake")
+
+    def sweep() -> None:
+        release.wait(10)
+        log.info("first line")
+        time.sleep(0.1)
+        log.info("second line")
+
+    monkeypatch.setattr(intake, "sweep_existing_backlog", sweep)
+    monkeypatch.setattr(job_routes, "WAKE_SECONDS", 0.05)
+    monkeypatch.setattr(job_routes, "HEARTBEAT_SECONDS", 0.1)
+    operator = sign_in(api, "operator")
+    job_id = api.post(url("/bills/process?period=11-2026"), headers=operator).json()["id"]
+    threading.Timer(0.5, release.set).start()
+
+    stream = api.get(url(f"/jobs/{job_id}/events"), headers=operator)
+    chunks = [chunk for chunk in stream.text.split("\n\n") if chunk]
+    snapshots = [json.loads(chunk.split("data: ", 1)[1]) for chunk in chunks if chunk.startswith("event: job\n")]
+
+    assert stream.status_code == 200 and stream.headers["content-type"].startswith("text/event-stream")
+    assert stream.headers["x-accel-buffering"] == "no" and stream.headers["cache-control"] == "no-store"
+    assert snapshots[0]["status"] in {"queued", "running"} and snapshots[0]["messages"] == []  # the snapshot on connect
+    final = snapshots[-1]
+    assert final["status"] == "succeeded"
+    assert [line for line in final["messages"] if line.endswith(" line")] == ["first line", "second line"]
+    assert all(snap["status"] != "succeeded" for snap in snapshots[:-1])  # the stream closes after the last state, not before
+    counts = [len(snap["messages"]) for snap in snapshots]
+    assert counts == sorted(counts)
+    assert ": keep-alive" in chunks  # it was quiet while the job waited
+    assert snapshots[-1] == api.get(url(f"/jobs/{job_id}"), headers=operator).json()  # each event is what GET /jobs/{id} returns
+    assert api.get(url("/jobs/nope/events"), headers=operator).status_code == 404
 
 
 def test_a_failing_job_reports_the_error_and_the_next_one_can_run(

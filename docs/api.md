@@ -165,7 +165,7 @@ A role may do everything the ones before it may. The last active admin cannot be
 | **settings** | `GET /settings`, `PUT /settings`, `POST /settings/reset` (admin to change); `GET`/`PUT /settings/secrets` (admin) |
 | **master-data** | `GET /master-data`; for `clients` and `vendors`: list, `GET`/`POST`/`PUT`/`DELETE`, `POST …/import` (file upload), `GET …/template?format=xlsx|csv` |
 | **bills** | `GET /bills` (filters, paging), `GET /bills/summary`, `GET /bills/{hash}`, `GET /bills/{hash}/source` (the original file), `PATCH /bills/{hash}` (correct), `POST /bills/{hash}/decision` (approve or reject), `POST /bills/queue`; jobs: `POST /bills/process`, `POST /bills/retry` |
-| **jobs** (operator) | `GET /jobs`, `GET /jobs/{id}` |
+| **jobs** (operator) | `GET /jobs`, `GET /jobs/{id}`, `GET /jobs/{id}/events` |
 | **exceptions** | `GET /exceptions/summary`, `/bills`, `/files`, `/targets`; originals at `GET /exceptions/bills/{client}/{hash}/source` and `GET /exceptions/files/{client}/source?source_file=`; operator actions: `POST /exceptions/bills/{client}/{hash}/release`, `/move`, `/discard` and `POST /exceptions/files/{client}/discard` |
 | **gstr1** | `GET /gstr1` (overview), `POST /gstr1/refresh`, `POST /gstr1/freeze`, `POST /gstr1/nil`, `POST /gstr1/{client}/notes`, `POST /gstr1/{client}/iff` (file upload), `GET /gstr1/{client}/files/json|review` |
 | **gstr2b** | `GET /gstr2b`, `POST /gstr2b/reconcile` (operator), `GET /gstr2b/{client}`, `GET /gstr2b/{client}/report`; files: `GET`/`POST /gstr2b/{client}/files`, `DELETE /gstr2b/{client}/files/{name}` |
@@ -351,6 +351,15 @@ progress lines the run logged. Rules:
 - Processing needs the Gemini key and Gmail app password; without them the request is refused with **409** before a job
   starts.
 - Jobs are kept in memory (the last 100). A restart forgets them, but the work they did is in the files.
+
+**Following a job live.** `GET /jobs/{id}/events` is a server-sent event stream (`text/event-stream`) of the same job.
+Each `job` event holds the whole job as JSON, exactly as `GET /jobs/{id}` returns it: one at once when you connect,
+then one after each new progress line or change of status. The stream ends after the event whose status is `succeeded`
+or `failed`, so there is nothing to resume: after a dropped connection, connect again and the first event is the
+current state. A `: keep-alive` comment goes out about every 15 seconds while the job waits or runs. The token is sent
+in the `Authorization` header and checked when the stream opens (never in the address, so it stays out of access logs);
+a browser's `EventSource` cannot send it, so read the stream with `fetch`. Behind nginx the reply carries
+`X-Accel-Buffering: no`; other proxies must not buffer it either. The stream never waits for the write lock.
 
 How errors look:
 
