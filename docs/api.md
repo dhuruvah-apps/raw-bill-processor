@@ -371,8 +371,9 @@ Every sign-in (and refusal), user change, two-factor change, settings change, ma
 
 ## Still to come
 
-Later steps: the parked GSTR-3B and challan modules (after a chartered accountant has confirmed the set-off rules), moving
-the desktop app onto the API, and several practices in one
-deployment; the
-user store sits behind a small interface and every user already carries a `practice`, so they can be added without
-rewriting the routers.
+Later steps: the parked GSTR-3B and challan modules (after a chartered accountant has confirmed the set-off rules) and
+several practices in one deployment; the user store sits behind a small interface and every user already carries a
+`practice`, so they can be added without rewriting the routers.
+
+The desktop app is not being moved onto the API. Its dialogs hold no data logic: they call the same pipeline functions
+as the routers, and a test keeps the two from importing each other. The web app is the interface that grows from here.
