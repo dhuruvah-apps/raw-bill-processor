@@ -5,6 +5,16 @@ by [git-cliff](https://git-cliff.org); do not edit it by hand.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [5.5.0] - 2026-12-31
+
+### Added
+
+- Gst-api openapi writes the API description for front ends
+
+### Documentation
+
+- Add CA review questions and real-data rehearsal checklist
+
 ## [5.4.0] - 2026-12-30
 
 ### Added
@@ -232,6 +242,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - **tally-export:** Implement Tally Prime XML export functionality
 - **tally-xml:** Build Tally XML structure for vouchers
 
+[5.5.0]: https://github.com/jaganathanb/raw-bill-processor/compare/v5.4.0...v5.5.0
 [5.4.0]: https://github.com/jaganathanb/raw-bill-processor/compare/v5.3.0...v5.4.0
 [5.3.0]: https://github.com/jaganathanb/raw-bill-processor/compare/v5.2.0...v5.3.0
 [5.2.0]: https://github.com/jaganathanb/raw-bill-processor/compare/v5.1.0...v5.2.0
